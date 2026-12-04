@@ -124,4 +124,22 @@ func TestKeepAlivePingerSweep(t *testing.T) {
 	if statuses[1].OK || statuses[1].StatusCode != 503 || statuses[1].FailCount != 1 || errHits.Load() != 1 {
 		t.Fatalf("unexpected failing keepalive status: %+v errHits=%d", statuses[1], errHits.Load())
 	}
+
+	// Verify Start(ctx) performs initial ping promptly without waiting full interval.
+	autoHitsBefore := okHits.Load()
+	autoKP := NewKeepAlivePinger(true, 240, []string{okSrv.URL}, zap.NewNop())
+	autoKP.initialDelay = 15 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	autoKP.Start(ctx)
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if okHits.Load() > autoHitsBefore {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if okHits.Load() <= autoHitsBefore {
+		t.Fatalf("expected Start() to trigger initial keep-alive ping after initialDelay")
+	}
 }

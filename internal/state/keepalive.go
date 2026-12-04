@@ -42,8 +42,9 @@ type KeepAliveSnapshot struct {
 // configured worker/external URLs so PaaS instances (e.g. Koyeb Free, Render)
 // stay warm without requiring an external service like UptimeRobot.
 type KeepAlivePinger struct {
-	client *http.Client
-	logger *zap.Logger
+	client       *http.Client
+	logger       *zap.Logger
+	initialDelay time.Duration
 
 	mu       sync.RWMutex
 	enabled  bool
@@ -58,17 +59,26 @@ type KeepAlivePinger struct {
 // NewKeepAlivePinger creates a configurable background keep-alive pinger.
 func NewKeepAlivePinger(enabled bool, intervalSec int, targets []string, logger *zap.Logger) *KeepAlivePinger {
 	kp := &KeepAlivePinger{
-		client:   &http.Client{Timeout: keepAliveRequestTimeout},
-		logger:   logger,
-		statuses: make(map[string]KeepAliveStatus),
-		notifyCh: make(chan struct{}, 1),
+		client:       &http.Client{Timeout: keepAliveRequestTimeout},
+		logger:       logger,
+		initialDelay: 5 * time.Second,
+		statuses:     make(map[string]KeepAliveStatus),
+		notifyCh:     make(chan struct{}, 1),
 	}
-	kp.Configure(enabled, intervalSec, targets)
+	kp.applyConfig(enabled, intervalSec, targets)
 	return kp
 }
 
 // Configure updates the enabled flag, ping interval, and target URLs live.
 func (kp *KeepAlivePinger) Configure(enabled bool, intervalSec int, rawTargets []string) {
+	kp.applyConfig(enabled, intervalSec, rawTargets)
+	select {
+	case kp.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (kp *KeepAlivePinger) applyConfig(enabled bool, intervalSec int, rawTargets []string) {
 	if intervalSec < 30 {
 		intervalSec = 240
 	} else if intervalSec > 3600 {
@@ -104,18 +114,25 @@ func (kp *KeepAlivePinger) Configure(enabled bool, intervalSec int, rawTargets [
 	kp.order = nextOrder
 	kp.statuses = nextMap
 	kp.mu.Unlock()
-
-	select {
-	case kp.notifyCh <- struct{}{}:
-	default:
-	}
 }
 
 // Start launches the background keep-alive loop until ctx is canceled.
 func (kp *KeepAlivePinger) Start(ctx context.Context) {
+	if kp.logger != nil {
+		if enabled, interval, targets := kp.configSnapshot(); enabled && len(targets) > 0 {
+			kp.logger.Info("Keep-alive pinger enabled",
+				zap.Int("interval_sec", int(interval/time.Second)),
+				zap.Strings("targets", targets),
+			)
+		}
+	}
 	go func() {
 		// Short startup grace so local server/workers finish binding before first ping.
-		timer := time.NewTimer(5 * time.Second)
+		delay := kp.initialDelay
+		if delay <= 0 {
+			delay = 5 * time.Second
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
