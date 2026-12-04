@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>__FILENAME__ — __BRAND__</title>
+  <meta name="description" content="__SIZE__ • __MIME__ • High-speed streaming & download">
+  <meta property="og:title" content="__FILENAME__">
+  <meta property="og:description" content="Size: __SIZE__ (__MIME__) — __BRAND__">
+  <meta property="og:type" content="__OG_TYPE__">
+  <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css">
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --bg-accent: radial-gradient(circle at 15% 15%, rgba(56, 189, 248, 0.14), transparent 45%),
+                   radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.14), transparent 45%);
+      --card: rgba(17, 24, 39, 0.86);
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #38bdf8;
+      --primary-hover: #0ea5e9;
+      --secondary: rgba(30, 41, 59, 0.9);
+      --secondary-hover: rgba(51, 65, 85, 0.95);
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --warn-border: rgba(245, 158, 11, 0.35);
+      --warn-text: #fbbf24;
+      --plyr-color-main: #38bdf8;
+    }
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --bg-accent: radial-gradient(circle at 15% 15%, rgba(14, 165, 233, 0.12), transparent 45%),
+                   radial-gradient(circle at 85% 20%, rgba(139, 92, 246, 0.10), transparent 45%);
+      --card: rgba(255, 255, 255, 0.92);
+      --border: rgba(15, 23, 42, 0.12);
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #0284c7;
+      --primary-hover: #0369a1;
+      --secondary: #e2e8f0;
+      --secondary-hover: #cbd5e1;
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --warn-border: rgba(217, 119, 6, 0.35);
+      --warn-text: #b45309;
+      --plyr-color-main: #0284c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background-color: var(--bg);
+      background-image: var(--bg-accent);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px 40px;
+    }
+    .topbar {
+      width: 100%;
+      max-width: 980px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: 0.02em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #38bdf8, #818cf8);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.7);
+    }
+    .icon-btn {
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 500;
+      transition: background 0.15s ease;
+    }
+    .icon-btn:hover { background: var(--secondary-hover); }
+    .container {
+      width: 100%;
+      max-width: 980px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px;
+      backdrop-filter: blur(14px);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
+    }
+    .file-title {
+      margin: 0 0 10px;
+      font-size: 1.2rem;
+      font-weight: 700;
+      word-break: break-word;
+      line-height: 1.35;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .pill {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .player-wrap {
+      width: 100%;
+      border-radius: 14px;
+      overflow: hidden;
+      background: #000;
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .player-wrap video {
+      width: 100%;
+      max-height: 68vh;
+      display: block;
+    }
+    .audio-wrap {
+      padding: 20px;
+      border-radius: 14px;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .audio-wrap audio { width: 100%; }
+    .image-wrap {
+      text-align: center;
+      margin-bottom: 16px;
+    }
+    .image-wrap img {
+      max-width: 100%;
+      max-height: 68vh;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+    .file-box {
+      padding: 28px 20px;
+      text-align: center;
+      border-radius: 14px;
+      background: var(--secondary);
+      border: 1px dashed var(--border);
+      margin-bottom: 16px;
+    }
+    .codec-note {
+      font-size: 0.82rem;
+      color: var(--warn-text);
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      display: none;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 11px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      border: 1px solid var(--border);
+      cursor: pointer;
+      text-decoration: none;
+      color: var(--text);
+      background: var(--secondary);
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+    .btn:hover { background: var(--secondary-hover); transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+      border-color: transparent;
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .ext-panel {
+      margin-top: 8px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    .ext-heading {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 0 0 10px;
+      font-weight: 700;
+    }
+    .player-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+      gap: 9px;
+    }
+    .p-btn {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .p-btn:hover {
+      background: var(--secondary-hover);
+      border-color: var(--primary);
+    }
+    .footer {
+      margin-top: 20px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      text-align: center;
+    }
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(10px);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 99;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    @media (max-width: 600px) {
+      .container { padding: 16px; }
+      .btn { flex: 1 1 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <a class="brand" href="/"><span class="brand-dot"></span><span>__BRAND__</span></a>
+    <button type="button" class="icon-btn" id="themeBtn">Switch Theme</button>
+  </div>
+
+  <main class="container">
+    <h1 class="file-title">__FILENAME__</h1>
+    <div class="meta-row">
+      <span class="pill">__SIZE__</span>
+      <span class="pill">__MIME__</span>
+      <span class="pill">__ENGINE__</span>
+      <span class="pill">Range / Resume Ready</span>
+    </div>
+
+    __MEDIA_BLOCK__
+
+    <div class="actions">
+      <a class="btn btn-primary" href="__DOWNLOAD_URL__">Download File (__SIZE__)</a>
+      <button type="button" class="btn" id="copyStreamBtn">Copy Stream URL</button>
+      <button type="button" class="btn" id="copyDlBtn">Copy Download URL</button>
+      __M3U_BTN__
+    </div>
+
+    __EXTERNAL_PLAYERS__
+  </main>
+
+  <footer class="footer">
+    Powered by __BRAND__ &bull; Stateless High-Speed MTProto HTTP Range Server
+  </footer>
+
+  <div class="toast" id="toast">Copied to clipboard</div>
+
+  <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js" defer></script>
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const savedTheme = localStorage.getItem('tgdirl_theme') || 'dark';
+      root.setAttribute('data-theme', savedTheme);
+      const themeBtn = document.getElementById('themeBtn');
+      const syncLabel = () => {
+        themeBtn.textContent = root.getAttribute('data-theme') === 'dark' ? 'Light Mode' : 'Dark Mode';
+      };
+      syncLabel();
+      themeBtn.addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        localStorage.setItem('tgdirl_theme', next);
+        syncLabel();
+      });
+
+      const streamURL = __JS_STREAM_URL__;
+      const downloadURL = __JS_DOWNLOAD_URL__;
+      const fileName = __JS_FILENAME__;
+      const isMKV = /\.mkv$/i.test(fileName) || /\.avi$/i.test(fileName);
+      const codecNote = document.getElementById('codecNote');
+      if (codecNote && isMKV) {
+        codecNote.style.display = 'block';
+      }
+
+      const toast = document.getElementById('toast');
+      let toastTimer = null;
+      function showToast(msg) {
+        toast.textContent = msg;
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+      }
+
+      function copyText(txt, label) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(() => showToast(label)).catch(() => showToast('Copy failed'));
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = txt;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          showToast(label);
+        }
+      }
+
+      const csBtn = document.getElementById('copyStreamBtn');
+      if (csBtn) csBtn.addEventListener('click', () => copyText(streamURL, 'Stream URL copied'));
+      const cdBtn = document.getElementById('copyDlBtn');
+      if (cdBtn) cdBtn.addEventListener('click', () => copyText(downloadURL, 'Download URL copied'));
+
+      const m3uBtn = document.getElementById('m3uBtn');
+      if (m3uBtn) {
+        m3uBtn.addEventListener('click', () => {
+          const content = `#EXTM3U\n#EXTINF:-1,${fileName}\n${streamURL}\n`;
+          const blob = new Blob([content], { type: 'audio/x-mpegurl' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = fileName.replace(/\.[^.]+$/, '') + '.m3u';
+          a.click();
+          URL.revokeObjectURL(a.href);
+        });
+      }
+
+      document.querySelectorAll('[data-player]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const type = btn.getAttribute('data-player');
+          const encTitle = encodeURIComponent(fileName);
+          const cleanHostPath = streamURL.replace(/^https?:\/\//, '');
+          const scheme = streamURL.startsWith('https://') ? 'https' : 'http';
+          let target = '';
+          switch (type) {
+            case 'vlc-android':
+              target = `intent://${cleanHostPath}#Intent;package=org.videolan.vlc;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
+              break;
+            case 'vlc':
+              target = `vlc://${streamURL}`;
+              break;
+            case 'mx':
+              target = `intent:${streamURL}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encTitle};end`;
+              break;
+            case 'mxpro':
+              target = `intent:${streamURL}#Intent;package=com.mxtech.videoplayer.pro;S.title=${encTitle};end`;
+              break;
+            case 'nplayer':
+              target = `nplayer-${streamURL}`;
+              break;
+            case 'splayer':
+              target = `intent:${streamURL}#Intent;action=com.young.simple.player.playback_online;package=com.young.simple.player;end`;
+              break;
+            case 'km':
+              target = `intent:${streamURL}#Intent;package=com.kmplayer;S.title=${encTitle};end`;
+              break;
+            case 'potplayer':
+              target = `potplayer://${streamURL}`;
+              break;
+          }
+          if (target) {
+            window.location.href = target;
+            showToast('Launching external player...');
+          }
+        });
+      });
+
+      window.addEventListener('DOMContentLoaded', () => {
+        const mediaEl = document.getElementById('player');
+        if (mediaEl) {
+          mediaEl.addEventListener('error', () => {
+            if (codecNote) codecNote.style.display = 'block';
+          });
+          if (window.Plyr) {
+            try {
+              new window.Plyr(mediaEl, {
+                seekTime: 10,
+                speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] },
+              });
+            } catch (_) {}
+          }
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

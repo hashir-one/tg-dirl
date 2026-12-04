@@ -1,0 +1,1034 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Panel — tg-dirl</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #38bdf8;
+      --primary-hover: #0ea5e9;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    [data-theme="light"] {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --border: rgba(15, 23, 42, 0.12);
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #0284c7;
+      --primary-hover: #0369a1;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .hidden { display: none !important; }
+    .login-wrap {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+    }
+    .login-card h1 { margin: 0 0 6px; font-size: 1.35rem; }
+    .login-card p { margin: 0 0 20px; color: var(--muted); font-size: 0.88rem; line-height: 1.45; }
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.9rem;
+      outline: none;
+    }
+    .input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 15px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 0.86rem;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn:hover { border-color: var(--primary); }
+    .btn-primary { background: var(--primary); color: #fff; border-color: transparent; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-danger { background: rgba(239, 68, 68, 0.14); color: var(--err); border-color: rgba(239, 68, 68, 0.35); }
+    .btn-sm { padding: 5px 10px; font-size: 0.78rem; border-radius: 7px; }
+    .err-msg { color: var(--err); font-size: 0.84rem; margin-top: 10px; min-height: 1.1em; }
+
+    /* Shell */
+    .header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.05rem; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+    .badge-ok { background: rgba(34, 197, 94, 0.15); color: var(--ok); }
+    .badge-warn { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
+    .badge-err { background: rgba(239, 68, 68, 0.15); color: var(--err); }
+    .badge-info { background: rgba(56, 189, 248, 0.15); color: var(--primary); }
+    .hdr-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .layout { max-width: 1280px; margin: 0 auto; padding: 18px 16px 50px; }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .tab-btn {
+      padding: 8px 16px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--primary);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .kpi-label { font-size: 0.78rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-val { font-size: 1.5rem; font-weight: 700; margin-top: 6px; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+
+    .card-title { margin: 0 0 12px; font-size: 1rem; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+    .chart-box { width: 100%; height: 180px; }
+    svg.bw-chart { width: 100%; height: 100%; display: block; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .table-wrap { overflow-x: auto; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .toggle-row span { font-size: 0.88rem; font-weight: 600; }
+    .hint { font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
+
+    .log-box {
+      background: #05080f;
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      max-height: 540px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.79rem;
+      line-height: 1.5;
+    }
+    .log-row { padding: 4px 6px; border-bottom: 1px solid rgba(148,163,184,0.08); word-break: break-word; }
+    .lvl-info { color: #38bdf8; }
+    .lvl-warn { color: #fbbf24; }
+    .lvl-error { color: #f87171; }
+    .lvl-debug { color: #a78bfa; }
+
+    .modal-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .modal {
+      width: 100%;
+      max-width: 680px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--primary);
+      color: var(--text);
+      font-size: 0.86rem;
+      font-weight: 600;
+      z-index: 80;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <!-- LOGIN -->
+  <section id="loginView" class="login-wrap">
+    <div class="login-card">
+      <h1>tg-dirl Admin</h1>
+      <p>Sign in with your configured admin credentials or run <code>/admin</code> in Telegram as an owner.</p>
+      <form id="loginForm">
+        <div class="field">
+          <label for="loginUser">Username</label>
+          <input id="loginUser" class="input" type="text" value="admin" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="loginPass">Password</label>
+          <input id="loginPass" class="input" type="password" autocomplete="current-password" required>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+        <div id="loginErr" class="err-msg"></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- DASHBOARD -->
+  <div id="appView" class="hidden">
+    <header class="header">
+      <div class="brand">
+        <span id="hdrBrand">tg-dirl</span>
+        <span id="hdrReadyBadge" class="badge badge-ok">Ready</span>
+        <span id="hdrMaintBadge" class="badge badge-warn hidden">Maintenance</span>
+      </div>
+      <div class="hdr-actions">
+        <button type="button" class="btn btn-sm" id="quickMaintBtn">Toggle Maintenance</button>
+        <button type="button" class="btn btn-sm" id="themeToggleBtn">Theme</button>
+        <button type="button" class="btn btn-sm btn-danger" id="logoutBtn">Logout</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="tabs">
+        <button type="button" class="tab-btn active" data-tab="overview">Overview</button>
+        <button type="button" class="tab-btn" data-tab="settings">Settings</button>
+        <button type="button" class="tab-btn" data-tab="workers">Workers</button>
+        <button type="button" class="tab-btn" data-tab="files">Recent Files</button>
+        <button type="button" class="tab-btn" data-tab="logs">Logs</button>
+      </nav>
+
+      <!-- TAB: OVERVIEW -->
+      <section id="tab-overview">
+        <div class="kpi-grid">
+          <div class="card">
+            <div class="kpi-label">Live Bandwidth</div>
+            <div class="kpi-val" id="kpiBw">0.00 MB/s</div>
+            <div class="kpi-sub" id="kpiBwMbps">0.0 Mbps (3s avg)</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Active Streams</div>
+            <div class="kpi-val" id="kpiActive">0</div>
+            <div class="kpi-sub" id="kpiActiveCap">Max 64</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Total Streamed</div>
+            <div class="kpi-val" id="kpiBytes">0 B</div>
+            <div class="kpi-sub" id="kpiReqs">0 requests</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Workers Ready</div>
+            <div class="kpi-val" id="kpiWorkers">0 / 0</div>
+            <div class="kpi-sub" id="kpiWorkersSub">Bot / User (&gt;2GB)</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Uptime &amp; Cache</div>
+            <div class="kpi-val" id="kpiUptime">0s</div>
+            <div class="kpi-sub" id="kpiCache">0 MB / 0 hits</div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title">
+              <span>Live Throughput (Last 60s)</span>
+              <span class="mono" id="chartPeak" style="color:var(--muted);">Peak: 0.00 MB/s</span>
+            </div>
+            <div class="chart-box">
+              <svg id="bwChart" class="bw-chart" viewBox="0 0 600 160" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title"><span>Runtime &amp; Memory</span></div>
+            <table>
+              <tbody id="runtimeMemTable"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Active Streams by Client IP</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Client IP</th><th>Active Connections</th></tr></thead>
+              <tbody id="activeIPsTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: SETTINGS -->
+      <section id="tab-settings" class="hidden">
+        <form id="settingsForm">
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-title">
+              <span>Streaming &amp; Performance (Applies Live)</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="exportEnvBtn">Export .env (Koyeb/VPS)</button>
+                <button type="button" class="btn btn-sm" id="resetEnvBtn">Reset to Env Defaults</button>
+                <button type="submit" class="btn btn-sm btn-primary">Save &amp; Apply Live</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="sRouting">User Session Routing</label>
+                <select id="sRouting">
+                  <option value="above_2gb">above_2gb (Bot &lt;=2GB, User &gt;2GB)</option>
+                  <option value="all">all (Use Bot + User pools for all files)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="sThresholdMiB">Large File Threshold (MiB)</label>
+                <input id="sThresholdMiB" class="input" type="number" min="10" max="4096" required>
+                <div class="hint">Files larger than this route strictly to USER_SESSION workers (default 2000 MiB).</div>
+              </div>
+              <div class="field">
+                <label for="sPrefetch">Stream Prefetch Chunks (1 MiB each)</label>
+                <input id="sPrefetch" class="input" type="number" min="1" max="32" required>
+              </div>
+              <div class="field">
+                <label for="sMaxStreams">Max Concurrent Streams</label>
+                <input id="sMaxStreams" class="input" type="number" min="1" max="2048" required>
+              </div>
+              <div class="field">
+                <label for="sMaxIP">Max Streams Per IP</label>
+                <input id="sMaxIP" class="input" type="number" min="1" max="512" required>
+              </div>
+              <div class="field">
+                <label for="sCacheMB">Chunk Cache Size (MB)</label>
+                <input id="sCacheMB" class="input" type="number" min="0" max="2048" required>
+              </div>
+              <div class="field">
+                <label for="sLogLevel">Log Level</label>
+                <select id="sLogLevel">
+                  <option value="debug">debug</option>
+                  <option value="info">info</option>
+                  <option value="warn">warn</option>
+                  <option value="error">error</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-title"><span>Bot, Links &amp; Access Control</span></div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="sBaseURL">Base URL</label>
+                <input id="sBaseURL" class="input" type="url" required>
+              </div>
+              <div class="field">
+                <label for="sLinkTTL">Link TTL (e.g. 0, 24h, 7d -> 168h)</label>
+                <input id="sLinkTTL" class="input" type="text" required>
+              </div>
+              <div class="field">
+                <label for="sRateLimit">User Rate Limit (/min, 0 = off)</label>
+                <input id="sRateLimit" class="input" type="number" min="0" max="10000" required>
+              </div>
+              <div class="field">
+                <label for="sBrand">Brand / Player Title</label>
+                <input id="sBrand" class="input" type="text" maxlength="64" required>
+              </div>
+              <div class="field">
+                <label for="sOwners">Owner Telegram IDs (comma-separated)</label>
+                <input id="sOwners" class="input mono" type="text" placeholder="e.g. 2139560486">
+              </div>
+              <div class="field">
+                <label for="sAllowed">Allowed User IDs (blank = public access)</label>
+                <input id="sAllowed" class="input mono" type="text" placeholder="Leave blank for public bot">
+              </div>
+              <div class="field">
+                <label for="sBanned">Banned User IDs (comma-separated)</label>
+                <input id="sBanned" class="input mono" type="text" placeholder="e.g. 123456789">
+              </div>
+              <div class="field" style="display:flex;flex-direction:column;gap:8px;justify-content:flex-end;">
+                <label class="toggle-row">
+                  <span>Enable /watch Video Player</span>
+                  <input id="sWatch" type="checkbox">
+                </label>
+                <label class="toggle-row">
+                  <span>Enable Batch /link &lt;count&gt;</span>
+                  <input id="sBatch" type="checkbox">
+                </label>
+                <label class="toggle-row">
+                  <span>Strip Author on Forward (LOG_DROP_AUTHOR)</span>
+                  <input id="sDropAuthor" type="checkbox">
+                </label>
+                <label class="toggle-row">
+                  <span>Maintenance Mode (Owners only)</span>
+                  <input id="sMaint" type="checkbox">
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-title"><span>Admin Login Credentials</span></div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="sAdminUser">Admin Username</label>
+                <input id="sAdminUser" class="input" type="text" maxlength="64">
+              </div>
+              <div class="field">
+                <label for="sAdminPass">New Admin Password (leave blank to keep current)</label>
+                <input id="sAdminPass" class="input" type="password" placeholder="Min 6 characters">
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <div class="card">
+          <div class="card-title"><span>Bootstrap / Container Configuration (Env)</span></div>
+          <div class="table-wrap">
+            <table>
+              <tbody id="bootSummaryTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: WORKERS -->
+      <section id="tab-workers" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>MTProto Worker Pool</span>
+            <button type="button" class="btn btn-sm btn-primary" id="pingWorkersBtn">Ping All Workers</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Worker ID</th><th>Tier</th><th>Status</th><th>Active Streams</th><th>Cooldown</th><th>Ping</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="workersTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: FILES -->
+      <section id="tab-files" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>Recent Linked Files</span>
+            <button type="button" class="btn btn-sm" id="refreshFilesBtn">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>File Name</th><th>Size</th><th>Type</th><th>Tier</th><th>Downloads</th><th>Created</th><th>Links</th></tr>
+              </thead>
+              <tbody id="filesTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: LOGS -->
+      <section id="tab-logs" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>Live Structured Logs (Last 250)</span>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="logLevelFilter" style="width:auto;padding:5px 10px;">
+                <option value="all">All Levels</option>
+                <option value="info">Info</option>
+                <option value="warn">Warn</option>
+                <option value="error">Error</option>
+                <option value="debug">Debug</option>
+              </select>
+              <button type="button" class="btn btn-sm" id="refreshLogsBtn">Refresh</button>
+            </div>
+          </div>
+          <div id="logBox" class="log-box"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- EXPORT MODAL -->
+  <div id="envModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="card-title">
+        <span>Export .env Settings (for Koyeb / VPS)</span>
+        <button type="button" class="btn btn-sm" id="closeModalBtn">Close</button>
+      </div>
+      <p style="font-size:0.84rem;color:var(--muted);margin-top:0;">
+        Runtime edits take effect immediately and persist in <code>DATA_DIR/settings.json</code>. Copy these variables into Koyeb Environment Variables if deploying statelessly without a persistent disk volume:
+      </p>
+      <textarea id="envExportText" class="mono" rows="15" readonly></textarea>
+      <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-primary" id="copyEnvBtn">Copy .env Block</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">Saved</div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const savedTheme = localStorage.getItem('tgdirl_admin_theme') || 'dark';
+      root.setAttribute('data-theme', savedTheme);
+      document.getElementById('themeToggleBtn').addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        localStorage.setItem('tgdirl_admin_theme', next);
+      });
+
+      const loginView = document.getElementById('loginView');
+      const appView = document.getElementById('appView');
+      const toast = document.getElementById('toast');
+      let toastTimer = null;
+      let pollTimer = null;
+      let currentTab = 'overview';
+      let lastPingMap = {};
+
+      function showToast(msg) {
+        toast.textContent = msg;
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+      }
+
+      async function api(url, opts = {}) {
+        const res = await fetch(url, {
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+          ...opts,
+        });
+        if (res.status === 401) {
+          showLogin();
+          throw new Error('Unauthorized');
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        return data;
+      }
+
+      function showLogin() {
+        clearInterval(pollTimer);
+        loginView.classList.remove('hidden');
+        appView.classList.add('hidden');
+      }
+
+      function showApp() {
+        loginView.classList.add('hidden');
+        appView.classList.remove('hidden');
+        loadOverview();
+        loadSettings();
+        loadFiles();
+        loadLogs();
+        clearInterval(pollTimer);
+        pollTimer = setInterval(() => {
+          loadOverview();
+          if (currentTab === 'logs') loadLogs();
+          if (currentTab === 'files') loadFiles();
+        }, 2500);
+      }
+
+      document.getElementById('loginForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errEl = document.getElementById('loginErr');
+        errEl.textContent = '';
+        try {
+          await api('/admin/api/login', {
+            method: 'POST',
+            body: JSON.stringify({
+              username: document.getElementById('loginUser').value,
+              password: document.getElementById('loginPass').value,
+            }),
+          });
+          showApp();
+        } catch (err) {
+          errEl.textContent = err.message;
+        }
+      });
+
+      document.getElementById('logoutBtn').addEventListener('click', async () => {
+        await fetch('/admin/api/logout', { method: 'POST', credentials: 'same-origin' });
+        showLogin();
+      });
+
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          currentTab = btn.getAttribute('data-tab');
+          document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          ['overview', 'settings', 'workers', 'files', 'logs'].forEach((t) => {
+            document.getElementById('tab-' + t).classList.toggle('hidden', t !== currentTab);
+          });
+          if (currentTab === 'settings') loadSettings();
+          if (currentTab === 'files') loadFiles();
+          if (currentTab === 'logs') loadLogs();
+        });
+      });
+
+      function fmtBytes(b) {
+        const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+        let v = Number(b) || 0, idx = 0;
+        while (v >= 1024 && idx < units.length - 1) { v /= 1024; idx++; }
+        return (idx === 0 ? v.toFixed(0) : v.toFixed(2)) + ' ' + units[idx];
+      }
+
+      function fmtDuration(sec) {
+        sec = Math.floor(sec || 0);
+        const d = Math.floor(sec / 86400);
+        const h = Math.floor((sec % 86400) / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = sec % 60;
+        if (d > 0) return `${d}d ${h}h ${m}m`;
+        if (h > 0) return `${h}h ${m}m ${s}s`;
+        if (m > 0) return `${m}m ${s}s`;
+        return `${s}s`;
+      }
+
+      function renderChart(points) {
+        const svg = document.getElementById('bwChart');
+        if (!points || !points.length) { svg.innerHTML = ''; return; }
+        const maxVal = Math.max(1024 * 1024, ...points.map((p) => p.bytes));
+        document.getElementById('chartPeak').textContent = `Peak: ${(maxVal / 1048576).toFixed(2)} MiB/s`;
+        const w = 600, h = 160, pad = 8;
+        const coords = points.map((p, i) => {
+          const x = (i / Math.max(1, points.length - 1)) * w;
+          const y = h - pad - ((p.bytes / maxVal) * (h - pad * 2));
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        const area = `0,${h} ${coords.join(' ')} ${w},${h}`;
+        svg.innerHTML = `
+          <defs>
+            <linearGradient id="bwGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45"/>
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/>
+            </linearGradient>
+          </defs>
+          <polygon points="${area}" fill="url(#bwGrad)" />
+          <polyline points="${coords.join(' ')}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linejoin="round" />
+        `;
+      }
+
+      function el(tag, text, cls) {
+        const node = document.createElement(tag);
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        if (cls) node.className = cls;
+        return node;
+      }
+
+      async function loadOverview() {
+        try {
+          const d = await api('/admin/api/overview');
+          document.getElementById('hdrBrand').textContent = d.brand_name || 'tg-dirl';
+          const readyBadge = document.getElementById('hdrReadyBadge');
+          readyBadge.textContent = d.ready ? 'Ready' : 'Starting';
+          readyBadge.className = 'badge ' + (d.ready ? 'badge-ok' : 'badge-warn');
+          document.getElementById('hdrMaintBadge').classList.toggle('hidden', !d.maintenance_mode);
+
+          const mbps = (d.live_bps / 1048576).toFixed(2);
+          const mbit = ((d.live_bps * 8) / 1000000).toFixed(1);
+          document.getElementById('kpiBw').textContent = `${mbps} MiB/s`;
+          document.getElementById('kpiBwMbps').textContent = `${mbit} Mbps (3s avg)`;
+          document.getElementById('kpiActive').textContent = d.stats.active_streams;
+          document.getElementById('kpiActiveCap').textContent = `Max ${d.max_concurrent_streams} (${d.max_streams_per_ip}/IP)`;
+          document.getElementById('kpiBytes').textContent = fmtBytes(d.stats.bytes_served);
+          document.getElementById('kpiReqs').textContent = `${d.stats.total_requests} requests`;
+
+          const workers = d.workers || [];
+          const botHealthy = workers.filter((w) => w.kind === 'bot' && w.healthy).length;
+          const usrHealthy = workers.filter((w) => w.kind === 'user' && w.healthy).length;
+          document.getElementById('kpiWorkers').textContent = `${botHealthy + usrHealthy} / ${workers.length}`;
+          document.getElementById('kpiWorkersSub').textContent = `${botHealthy} Bot | ${usrHealthy} User (>2GB)`;
+
+          document.getElementById('kpiUptime').textContent = fmtDuration(d.uptime_sec);
+          document.getElementById('kpiCache').textContent = `${d.cache.entries}/${d.cache.capacity_mb} MB | ${d.cache.hits} hits`;
+
+          renderChart(d.bandwidth_series || []);
+
+          // Memory & Go runtime table
+          const memBody = document.getElementById('runtimeMemTable');
+          memBody.innerHTML = '';
+          [
+            ['Heap Alloc', fmtBytes(d.runtime.heap_alloc)],
+            ['System Mem', fmtBytes(d.runtime.sys)],
+            ['Goroutines', d.runtime.goroutines],
+            ['CPU / GOMAXPROCS', `${d.runtime.num_cpu} / ${d.runtime.gomaxprocs}`],
+            ['Cache Hits / Miss', `${d.cache.hits} / ${d.cache.misses}`],
+          ].forEach(([k, v]) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(el('td', k));
+            tr.appendChild(el('td', v, 'mono'));
+            memBody.appendChild(tr);
+          });
+
+          // Active IPs
+          const ipBody = document.getElementById('activeIPsTable');
+          ipBody.innerHTML = '';
+          const ips = d.active_ips || [];
+          if (!ips.length) {
+            const tr = document.createElement('tr');
+            const td = el('td', 'No active streams currently running.', '');
+            td.colSpan = 2;
+            td.style.color = 'var(--muted)';
+            tr.appendChild(td);
+            ipBody.appendChild(tr);
+          } else {
+            ips.forEach((item) => {
+              const tr = document.createElement('tr');
+              tr.appendChild(el('td', item.ip, 'mono'));
+              tr.appendChild(el('td', item.count));
+              ipBody.appendChild(tr);
+            });
+          }
+
+          // Workers table
+          const wBody = document.getElementById('workersTable');
+          wBody.innerHTML = '';
+          workers.forEach((w) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(el('td', w.id + (w.premium ? ' [Premium]' : ''), 'mono'));
+            tr.appendChild(el('td', w.kind === 'user' ? 'User (>2GB)' : 'Bot (<=2GB)'));
+            const stTd = document.createElement('td');
+            const stBadge = el('span', w.healthy ? 'Connected' : 'Down', 'badge ' + (w.healthy ? 'badge-ok' : 'badge-err'));
+            stTd.appendChild(stBadge);
+            tr.appendChild(stTd);
+            tr.appendChild(el('td', w.active_streams));
+            tr.appendChild(el('td', w.cooldown_sec > 0 ? `${w.cooldown_sec}s` : 'None'));
+            const pingRes = lastPingMap[w.id];
+            tr.appendChild(el('td', pingRes ? (pingRes.ok ? `${pingRes.latency_ms} ms` : pingRes.error) : '-', 'mono'));
+            const actTd = document.createElement('td');
+            if (w.cooldown_sec > 0) {
+              const cBtn = el('button', 'Clear Cooldown', 'btn btn-sm');
+              cBtn.type = 'button';
+              cBtn.addEventListener('click', async () => {
+                await api(`/admin/api/workers/${encodeURIComponent(w.id)}/clear-cooldown`, { method: 'POST' });
+                showToast(`Cooldown cleared for ${w.id}`);
+                loadOverview();
+              });
+              actTd.appendChild(cBtn);
+            } else {
+              actTd.textContent = '-';
+            }
+            tr.appendChild(actTd);
+            wBody.appendChild(tr);
+          });
+        } catch (_) {}
+      }
+
+      function parseIntList(str) {
+        return str.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean).map((s) => Number(s)).filter((n) => Number.isFinite(n) && n !== 0);
+      }
+
+      async function loadSettings() {
+        try {
+          const d = await api('/admin/api/settings');
+          const rt = d.runtime;
+          document.getElementById('sRouting').value = rt.user_session_routing;
+          document.getElementById('sThresholdMiB').value = Math.round(rt.large_file_threshold_bytes / (1024 * 1024));
+          document.getElementById('sPrefetch').value = rt.stream_prefetch_chunks;
+          document.getElementById('sMaxStreams').value = rt.max_concurrent_streams;
+          document.getElementById('sMaxIP').value = rt.max_streams_per_ip;
+          document.getElementById('sCacheMB').value = rt.chunk_cache_mb;
+          document.getElementById('sLogLevel').value = rt.log_level;
+          document.getElementById('sBaseURL').value = rt.base_url;
+          document.getElementById('sLinkTTL').value = rt.link_ttl;
+          document.getElementById('sRateLimit').value = rt.user_rate_limit_per_min;
+          document.getElementById('sBrand').value = rt.brand_name;
+          document.getElementById('sOwners').value = (rt.owner_ids || []).join(', ');
+          document.getElementById('sAllowed').value = (rt.allowed_users || []).join(', ');
+          document.getElementById('sBanned').value = (rt.banned_users || []).join(', ');
+          document.getElementById('sWatch').checked = !!rt.enable_watch_player;
+          document.getElementById('sBatch').checked = !!rt.enable_batch_links;
+          document.getElementById('sDropAuthor').checked = !!rt.log_drop_author;
+          document.getElementById('sMaint').checked = !!rt.maintenance_mode;
+          document.getElementById('sAdminUser').value = d.boot.admin_user || 'admin';
+          document.getElementById('sAdminPass').value = '';
+          document.getElementById('envExportText').value = d.env_export || '';
+
+          const bBody = document.getElementById('bootSummaryTable');
+          bBody.innerHTML = '';
+          const b = d.boot;
+          [
+            ['API ID / Hash', `${b.api_id} (${b.api_hash_masked})`],
+            ['Bot Token', b.bot_token_masked],
+            ['LOG_CHANNEL', b.log_channel],
+            ['Multi Bot Tokens / User Sessions', `${b.multi_token_count} extra bots / ${b.user_session_count} user sessions`],
+            ['TG_FILE_POOL_SIZE', b.tg_file_pool_size],
+            ['HTTP Listen Port', b.port],
+            ['SESSION_DIR', b.session_dir || '(in-memory / ephemeral)'],
+            ['DATA_DIR', b.data_dir],
+            ['SECRET_KEY Mode', `${b.secret_mode} (${b.secret_fingerprint})`],
+            ['Admin Auth Source', `${b.admin_user} (${b.admin_password_source})`],
+          ].forEach(([k, v]) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(el('td', k));
+            tr.appendChild(el('td', v, 'mono'));
+            bBody.appendChild(tr);
+          });
+        } catch (err) {
+          showToast(err.message);
+        }
+      }
+
+      document.getElementById('settingsForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const patch = {
+          user_session_routing: document.getElementById('sRouting').value,
+          large_file_threshold_bytes: Number(document.getElementById('sThresholdMiB').value) * 1024 * 1024,
+          stream_prefetch_chunks: Number(document.getElementById('sPrefetch').value),
+          max_concurrent_streams: Number(document.getElementById('sMaxStreams').value),
+          max_streams_per_ip: Number(document.getElementById('sMaxIP').value),
+          chunk_cache_mb: Number(document.getElementById('sCacheMB').value),
+          log_level: document.getElementById('sLogLevel').value,
+          base_url: document.getElementById('sBaseURL').value.trim(),
+          link_ttl: document.getElementById('sLinkTTL').value.trim(),
+          user_rate_limit_per_min: Number(document.getElementById('sRateLimit').value),
+          brand_name: document.getElementById('sBrand').value.trim(),
+          owner_ids: parseIntList(document.getElementById('sOwners').value),
+          allowed_users: parseIntList(document.getElementById('sAllowed').value),
+          banned_users: parseIntList(document.getElementById('sBanned').value),
+          enable_watch_player: document.getElementById('sWatch').checked,
+          enable_batch_links: document.getElementById('sBatch').checked,
+          log_drop_author: document.getElementById('sDropAuthor').checked,
+          maintenance_mode: document.getElementById('sMaint').checked,
+          admin_user: document.getElementById('sAdminUser').value.trim(),
+        };
+        const newPw = document.getElementById('sAdminPass').value;
+        if (newPw.trim()) patch.new_admin_password = newPw;
+        try {
+          await api('/admin/api/settings', { method: 'PUT', body: JSON.stringify(patch) });
+          showToast('Settings applied live & saved!');
+          loadSettings();
+          loadOverview();
+        } catch (err) {
+          showToast('Error: ' + err.message);
+        }
+      });
+
+      document.getElementById('quickMaintBtn').addEventListener('click', async () => {
+        try {
+          const d = await api('/admin/api/settings');
+          const next = !d.runtime.maintenance_mode;
+          await api('/admin/api/settings', { method: 'PUT', body: JSON.stringify({ maintenance_mode: next }) });
+          showToast(next ? 'Maintenance mode ENABLED' : 'Maintenance mode DISABLED');
+          loadOverview();
+          loadSettings();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      document.getElementById('resetEnvBtn').addEventListener('click', async () => {
+        try {
+          await api('/admin/api/settings/reset', { method: 'POST' });
+          showToast('Reset to startup env defaults');
+          loadSettings();
+          loadOverview();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      document.getElementById('exportEnvBtn').addEventListener('click', async () => {
+        await loadSettings();
+        document.getElementById('envModal').classList.remove('hidden');
+      });
+      document.getElementById('closeModalBtn').addEventListener('click', () => {
+        document.getElementById('envModal').classList.add('hidden');
+      });
+      document.getElementById('copyEnvBtn').addEventListener('click', () => {
+        navigator.clipboard.writeText(document.getElementById('envExportText').value).then(() => showToast('.env block copied'));
+      });
+
+      document.getElementById('pingWorkersBtn').addEventListener('click', async () => {
+        try {
+          showToast('Pinging Telegram DCs...');
+          const res = await api('/admin/api/workers/ping', { method: 'POST' });
+          lastPingMap = {};
+          (res.results || []).forEach((r) => { lastPingMap[r.id] = r; });
+          loadOverview();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      async function loadFiles() {
+        try {
+          const d = await api('/admin/api/files');
+          const tbody = document.getElementById('filesTable');
+          tbody.innerHTML = '';
+          const files = d.files || [];
+          if (!files.length) {
+            const tr = document.createElement('tr');
+            const td = el('td', 'No files linked yet since server tracking started.');
+            td.colSpan = 7;
+            td.style.color = 'var(--muted)';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+          }
+          files.forEach((f) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(el('td', f.file_name));
+            tr.appendChild(el('td', fmtBytes(f.size), 'mono'));
+            tr.appendChild(el('td', f.mime_type, 'mono'));
+            tr.appendChild(el('td', f.engine));
+            tr.appendChild(el('td', f.downloads));
+            tr.appendChild(el('td', new Date(f.created_at).toLocaleString()));
+            const linkTd = document.createElement('td');
+            const nameSeg = encodeURIComponent(f.file_name || 'file');
+            const wLink = el('a', 'Watch', 'btn btn-sm');
+            wLink.href = `/watch/${f.token}/${nameSeg}`;
+            wLink.target = '_blank';
+            const dLink = el('a', 'DL', 'btn btn-sm');
+            dLink.href = `/dl/${f.token}/${nameSeg}`;
+            dLink.style.marginLeft = '4px';
+            const delBtn = el('button', 'Del', 'btn btn-sm btn-danger');
+            delBtn.type = 'button';
+            delBtn.style.marginLeft = '4px';
+            delBtn.addEventListener('click', async () => {
+              await api(`/admin/api/files/${f.msg_id}`, { method: 'DELETE' });
+              loadFiles();
+            });
+            linkTd.append(wLink, dLink, delBtn);
+            tr.appendChild(linkTd);
+            tbody.appendChild(tr);
+          });
+        } catch (_) {}
+      }
+      document.getElementById('refreshFilesBtn').addEventListener('click', loadFiles);
+
+      async function loadLogs() {
+        try {
+          const lvl = document.getElementById('logLevelFilter').value;
+          const d = await api(`/admin/api/logs?level=${encodeURIComponent(lvl)}`);
+          const box = document.getElementById('logBox');
+          box.innerHTML = '';
+          (d.entries || []).forEach((e) => {
+            const row = document.createElement('div');
+            row.className = 'log-row';
+            const lvlSpan = el('span', `[${e.level.toUpperCase()}]`, 'lvl-' + e.level);
+            const tsSpan = el('span', ` ${new Date(e.ts).toISOString().slice(11, 23)} `);
+            const loggerPart = e.logger ? `(${e.logger}) ` : '';
+            const extra = e.fields ? ' ' + JSON.stringify(e.fields) : '';
+            row.appendChild(lvlSpan);
+            row.appendChild(tsSpan);
+            row.appendChild(document.createTextNode(loggerPart + e.msg + extra));
+            box.appendChild(row);
+          });
+        } catch (_) {}
+      }
+      document.getElementById('refreshLogsBtn').addEventListener('click', loadLogs);
+      document.getElementById('logLevelFilter').addEventListener('change', loadLogs);
+
+      // Probe active session on load.
+      api('/admin/api/overview').then(() => showApp()).catch(() => showLogin());
+    })();
+  </script>
+</body>
+</html>

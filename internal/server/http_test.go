@@ -1,0 +1,237 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"tg-dirl/internal/config"
+	tgcrypto "tg-dirl/internal/crypto"
+	tginternal "tg-dirl/internal/tg"
+)
+
+type fakeMetaLookup struct {
+	meta *tginternal.FileMeta
+}
+
+func (f fakeMetaLookup) Get(_ context.Context, msgID int) (*tginternal.FileMeta, error) {
+	if f.meta != nil && f.meta.MsgID == msgID {
+		return f.meta, nil
+	}
+	return nil, tginternal.ErrMessageNotFound
+}
+
+type fakeRangeStreamer struct {
+	payload []byte
+	calls   atomic.Int32
+	holdCh  chan struct{}
+}
+
+func (f *fakeRangeStreamer) StreamRange(ctx context.Context, w http.ResponseWriter, _ *tginternal.FileMeta, start, end int64) (int64, error) {
+	f.calls.Add(1)
+	if f.holdCh != nil {
+		select {
+		case <-f.holdCh:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	n, err := w.Write(f.payload[start : end+1])
+	return int64(n), err
+}
+
+func TestIDMMultiConnectionDownloadAndHeaders(t *testing.T) {
+	payload := make([]byte, 8*1024*1024+777) // ~8 MiB + odd bytes
+	for i := range payload {
+		payload[i] = byte((i*31 + 7) % 251)
+	}
+	wantSum := sha256.Sum256(payload)
+
+	cfg := &config.Config{
+		Port:                 "0",
+		MaxConcurrentStreams: 32,
+		MaxStreamsPerIP:      16,
+	}
+	signer := tgcrypto.NewSigner([]byte("test-secret-key"))
+	meta := &tginternal.FileMeta{
+		MsgID:    55,
+		FileName: "Ubuntu ISO (2026).iso",
+		Size:     int64(len(payload)),
+		MimeType: "application/x-iso9660-image",
+		ModTime:  time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),
+		ETag:     fmt.Sprintf(`"tg-55-%d"`, len(payload)),
+	}
+	fs := &fakeRangeStreamer{payload: payload}
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: meta}, fs, func() bool { return true })
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tok, err := signer.Sign(55, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlURL := fmt.Sprintf("%s/dl/%s/Ubuntu%%20ISO%%20(2026).iso", ts.URL, tok)
+
+	// 1. HEAD request must return exact metadata headers and trigger zero StreamRange calls.
+	headReq, _ := http.NewRequest(http.MethodHead, dlURL, nil)
+	headResp, err := ts.Client().Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD status=%d, want 200", headResp.StatusCode)
+	}
+	if headResp.Header.Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("missing Accept-Ranges: bytes")
+	}
+	if headResp.ContentLength != int64(len(payload)) {
+		t.Fatalf("HEAD Content-Length=%d, want %d", headResp.ContentLength, len(payload))
+	}
+	if fs.calls.Load() != 0 {
+		t.Fatalf("HEAD should not invoke StreamRange, got %d calls", fs.calls.Load())
+	}
+
+	// 2. Simulate IDM splitting file across 8 concurrent Range connections.
+	const parts = 8
+	reassembled := make([]byte, len(payload))
+	partSize := int64(len(payload)) / parts
+	var wg sync.WaitGroup
+	errs := make(chan error, parts)
+
+	for i := 0; i < parts; i++ {
+		start := int64(i) * partSize
+		end := start + partSize - 1
+		if i == parts-1 {
+			end = int64(len(payload)) - 1
+		}
+		wg.Add(1)
+		go func(s, e int64) {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodGet, dlURL, nil)
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", s, e))
+			req.Header.Set("If-Range", meta.ETag)
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusPartialContent {
+				errs <- fmt.Errorf("expected 206, got %d", resp.StatusCode)
+				return
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if int64(len(body)) != (e-s)+1 {
+				errs <- fmt.Errorf("short read for [%d-%d]: got %d", s, e, len(body))
+				return
+			}
+			copy(reassembled[s:e+1], body)
+		}(start, end)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	gotSum := sha256.Sum256(reassembled)
+	if gotSum != wantSum {
+		t.Fatal("reassembled multi-connection IDM payload SHA-256 mismatch")
+	}
+}
+
+func TestPerIPRateCapAndStatusCodes(t *testing.T) {
+	payload := []byte("hello-world-payload")
+	cfg := &config.Config{
+		Port:                 "0",
+		MaxConcurrentStreams: 10,
+		MaxStreamsPerIP:      1,
+	}
+	signer := tgcrypto.NewSigner([]byte("key"))
+	meta := &tginternal.FileMeta{
+		MsgID:    7,
+		FileName: "small.txt",
+		Size:     int64(len(payload)),
+		MimeType: "text/plain",
+		ModTime:  time.Now().UTC(),
+		ETag:     `"tg-7-19"`,
+	}
+
+	hold := make(chan struct{})
+	fs := &fakeRangeStreamer{payload: payload, holdCh: hold}
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: meta}, fs, func() bool { return false })
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Healthcheck must return 503 when not ready.
+	hResp, err := ts.Client().Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when starting, got %d", hResp.StatusCode)
+	}
+
+	// Bad token -> 403.
+	badResp, err := ts.Client().Get(ts.URL + "/dl/invalid-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for bad token, got %d", badResp.StatusCode)
+	}
+
+	// Start 1 active stream, verify 2nd concurrent stream from same IP gets 429.
+	tok, _ := signer.Sign(7, 0)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/dl/"+tok, nil)
+		req.Header.Set("X-Forwarded-For", "1.2.3.4")
+		resp, err := ts.Client().Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	// Wait briefly until first stream enters StreamRange.
+	deadline := time.Now().Add(2 * time.Second)
+	for fs.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/dl/"+tok, nil)
+	req2.Header.Set("X-Forwarded-For", "1.2.3.4")
+	resp2, err := ts.Client().Do(req2)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when exceeding MAX_STREAMS_PER_IP, got %d", resp2.StatusCode)
+	}
+
+	close(hold)
+	wg.Wait()
+}

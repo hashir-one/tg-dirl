@@ -1,0 +1,373 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"tg-dirl/internal/config"
+	"tg-dirl/internal/state"
+	tginternal "tg-dirl/internal/tg"
+	"tg-dirl/internal/web"
+)
+
+const (
+	adminCookieName   = "tgdirl_admin_session"
+	adminSessionTTL   = 24 * time.Hour
+	maxLoginFailures  = 10
+	loginFailureReset = 5 * time.Minute
+)
+
+// AdminPool exposes worker diagnostics and cooldown controls to the Admin Panel.
+type AdminPool interface {
+	Snapshots() []tginternal.WorkerSnapshot
+	PingWorkers(ctx context.Context) []tginternal.WorkerPing
+	ClearWorkerCooldown(id string) bool
+}
+
+// CacheController exposes chunk cache telemetry and runtime resizing.
+type CacheController interface {
+	CacheStats() (entries int, capacityMB int, hits, misses int64)
+	ResizeCache(maxMB int)
+}
+
+type loginAttempt struct {
+	fails   int
+	resetAt time.Time
+}
+
+type loginLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]loginAttempt
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{attempts: make(map[string]loginAttempt)}
+}
+
+func (l *loginLimiter) allow(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	a, ok := l.attempts[ip]
+	if !ok || now.After(a.resetAt) {
+		return true
+	}
+	return a.fails < maxLoginFailures
+}
+
+func (l *loginLimiter) record(ip string, success bool, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if success {
+		delete(l.attempts, ip)
+		return
+	}
+	a, ok := l.attempts[ip]
+	if !ok || now.After(a.resetAt) {
+		l.attempts[ip] = loginAttempt{fails: 1, resetAt: now.Add(loginFailureReset)}
+		return
+	}
+	a.fails++
+	l.attempts[ip] = a
+}
+
+// AttachAdmin wires live telemetry, worker management, and cache controls onto Server.
+func (s *Server) AttachAdmin(st *state.Store, pool AdminPool, cacheCtrl CacheController) {
+	s.state = st
+	s.adminPool = pool
+	s.cacheCtrl = cacheCtrl
+}
+
+func (s *Server) handleAdminPage(w http.ResponseWriter, _ *http.Request) {
+	html, err := web.AdminHTML()
+	if err != nil {
+		http.Error(w, "Admin UI unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(html)
+}
+
+func (s *Server) handleAdminSSO(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	sub, err := s.signer.VerifyAdminSession(tok)
+	if err != nil || !strings.HasPrefix(sub, "owner:") {
+		http.Error(w, "Invalid or expired admin login link. Run /admin again in Telegram.", http.StatusForbidden)
+		return
+	}
+
+	sessTok, err := s.signer.SignAdminSession(sub, adminSessionTTL)
+	if err != nil {
+		http.Error(w, "Failed to issue admin session", http.StatusInternalServerError)
+		return
+	}
+	s.setAdminCookie(w, r, sessTok, int(adminSessionTTL.Seconds()))
+	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
+func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	ip := extractClientIP(r)
+	now := time.Now()
+	if !s.loginLim.allow(ip, now) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "Too many failed login attempts. Try again in 5 minutes."})
+		return
+	}
+
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
+		return
+	}
+
+	if !s.cfg.VerifyAdminCredentials(req.Username, req.Password) {
+		s.loginLim.record(ip, false, now)
+		s.log.Warn("Admin login failed", zap.String("ip", ip), zap.String("username", req.Username))
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Invalid username or password"})
+		return
+	}
+
+	s.loginLim.record(ip, true, now)
+	tok, err := s.signer.SignAdminSession("admin:"+strings.TrimSpace(req.Username), adminSessionTTL)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Session signing failed"})
+		return
+	}
+	s.setAdminCookie(w, r, tok, int(adminSessionTTL.Seconds()))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
+	s.setAdminCookie(w, r, "", -1)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(adminCookieName)
+		if err != nil || c.Value == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
+		}
+		if _, err := s.signer.VerifyAdminSession(c.Value); err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "session expired"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		next(w, r)
+	}
+}
+
+func (s *Server) setAdminCookie(w http.ResponseWriter, r *http.Request, val string, maxAge int) {
+	isHTTPS := r.TLS != nil ||
+		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
+		strings.HasPrefix(s.cfg.GetBaseURL(), "https://")
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminCookieName,
+		Value:    val,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   isHTTPS,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+
+	s.ipMu.Lock()
+	type ipCount struct {
+		IP    string `json:"ip"`
+		Count int    `json:"count"`
+	}
+	activeIPs := make([]ipCount, 0, len(s.ipStreams))
+	for ip, cnt := range s.ipStreams {
+		if cnt > 0 {
+			activeIPs = append(activeIPs, ipCount{IP: ip, Count: cnt})
+		}
+	}
+	s.ipMu.Unlock()
+	sort.Slice(activeIPs, func(i, j int) bool { return activeIPs[i].Count > activeIPs[j].Count })
+
+	var workers []tginternal.WorkerSnapshot
+	if s.adminPool != nil {
+		workers = s.adminPool.Snapshots()
+	}
+
+	var bwSeries []state.BandwidthPoint
+	var liveBPS float64
+	if s.state != nil && s.state.Bandwidth != nil {
+		bwSeries, liveBPS = s.state.Bandwidth.Series(60)
+	}
+
+	var entries, capMB int
+	var hits, misses int64
+	if s.cacheCtrl != nil {
+		entries, capMB, hits, misses = s.cacheCtrl.CacheStats()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ready":                  s.isReady(),
+		"uptime_sec":             int64(time.Since(s.startedAt).Seconds()),
+		"brand_name":             s.cfg.GetBrandName(),
+		"maintenance_mode":       s.cfg.IsMaintenanceMode(),
+		"max_concurrent_streams": s.cfg.GetMaxConcurrentStreams(),
+		"max_streams_per_ip":     s.cfg.GetMaxStreamsPerIP(),
+		"stats": map[string]any{
+			"active_streams": s.activeStreams.Load(),
+			"bytes_served":   s.bytesServed.Load(),
+			"total_requests": s.totalRequests.Load(),
+		},
+		"live_bps":         liveBPS,
+		"bandwidth_series": bwSeries,
+		"workers":          workers,
+		"active_ips":       activeIPs,
+		"cache": map[string]any{
+			"entries":     entries,
+			"capacity_mb": capMB,
+			"hits":        hits,
+			"misses":      misses,
+		},
+		"runtime": map[string]any{
+			"heap_alloc": ms.HeapAlloc,
+			"sys":        ms.Sys,
+			"goroutines": runtime.NumGoroutine(),
+			"num_cpu":    runtime.NumCPU(),
+			"gomaxprocs": runtime.GOMAXPROCS(0),
+		},
+	})
+}
+
+func (s *Server) handleAdminGetSettings(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runtime":    s.cfg.SnapshotRuntime(),
+		"boot":       s.cfg.GetBootSummary(),
+		"env_export": s.cfg.RenderEnvExport(),
+	})
+}
+
+func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var patch config.RuntimePatch
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&patch); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON payload"})
+		return
+	}
+
+	updated, err := s.cfg.ApplyRuntimePatch(patch)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.cacheCtrl != nil {
+		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
+	}
+	s.log.Info("Runtime settings updated via Admin Panel",
+		zap.String("routing", updated.UserSessionRouting),
+		zap.Int("prefetch", updated.StreamPrefetchChunks),
+		zap.Bool("maintenance", updated.MaintenanceMode),
+	)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runtime":    updated,
+		"boot":       s.cfg.GetBootSummary(),
+		"env_export": s.cfg.RenderEnvExport(),
+	})
+}
+
+func (s *Server) handleAdminResetSettings(w http.ResponseWriter, _ *http.Request) {
+	updated, err := s.cfg.ResetToEnvDefaults()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.cacheCtrl != nil {
+		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
+	}
+	s.log.Info("Runtime settings reset to env defaults via Admin Panel")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runtime":    updated,
+		"boot":       s.cfg.GetBootSummary(),
+		"env_export": s.cfg.RenderEnvExport(),
+	})
+}
+
+func (s *Server) handleAdminPingWorkers(w http.ResponseWriter, r *http.Request) {
+	if s.adminPool == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"results": []any{}})
+		return
+	}
+	res := s.adminPool.PingWorkers(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"results": res})
+}
+
+func (s *Server) handleAdminClearCooldown(w http.ResponseWriter, r *http.Request) {
+	if s.adminPool == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "pool unavailable"})
+		return
+	}
+	id := r.PathValue("id")
+	if !s.adminPool.ClearWorkerCooldown(id) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "worker not found"})
+		return
+	}
+	s.log.Info("Worker cooldown cleared via Admin Panel", zap.String("worker", id))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminListFiles(w http.ResponseWriter, _ *http.Request) {
+	var files []state.RecentFile
+	if s.state != nil {
+		files = s.state.ListFiles()
+	}
+	if files == nil {
+		files = []state.RecentFile{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": files})
+}
+
+func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
+	msgID, err := strconv.Atoi(r.PathValue("msgID"))
+	if err != nil || msgID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid msgID"})
+		return
+	}
+	if s.state != nil && s.state.DeleteFile(msgID) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"error": "file not found"})
+}
+
+func (s *Server) handleAdminLogs(w http.ResponseWriter, r *http.Request) {
+	level := strings.TrimSpace(r.URL.Query().Get("level"))
+	var entries []state.LogEntry
+	if s.state != nil && s.state.Logs != nil {
+		entries = s.state.Logs.Entries(level, 250)
+	}
+	if entries == nil {
+		entries = []state.LogEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(payload); err != nil && !errors.Is(err, context.Canceled) {
+		return
+	}
+}

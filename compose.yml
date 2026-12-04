@@ -1,0 +1,17 @@
+services:
+  tg-dirl:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tg-dirl
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      DATA_DIR: /data
+      SESSION_DIR: /data/sessions
+    mem_limit: 512m

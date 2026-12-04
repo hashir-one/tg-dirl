@@ -1,0 +1,233 @@
+package crypto
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	tokenVersionPermanent    byte = 0x01
+	tokenVersionExpiring     byte = 0x02
+	tokenVersionAdminSession byte = 0x03
+	macSize                       = 16
+)
+
+var (
+	ErrInvalidToken = errors.New("invalid download token")
+	ErrExpiredToken = errors.New("download token expired")
+)
+
+// Signer creates and verifies compact, stateless HMAC-SHA256 tokens referencing
+// a message ID in the configured Telegram LOG_CHANNEL.
+type Signer struct {
+	key []byte
+	now func() time.Time
+}
+
+// NewSigner creates a Signer using key.
+func NewSigner(key []byte) *Signer {
+	copied := make([]byte, len(key))
+	copy(copied, key)
+	return &Signer{
+		key: copied,
+		now: time.Now,
+	}
+}
+
+// Sign encodes msgID (and an optional expiration when ttl > 0) into a URL-safe token.
+func (s *Signer) Sign(msgID int, ttl time.Duration) (string, error) {
+	if msgID <= 0 {
+		return "", fmt.Errorf("msgID must be positive: %d", msgID)
+	}
+
+	var payload [1 + binary.MaxVarintLen64 + 8 + macSize]byte
+	n := 0
+	if ttl > 0 {
+		payload[0] = tokenVersionExpiring
+		n = 1 + binary.PutUvarint(payload[1:], uint64(msgID))
+		exp := uint64(s.now().Add(ttl).Unix())
+		binary.BigEndian.PutUint64(payload[n:n+8], exp)
+		n += 8
+	} else {
+		payload[0] = tokenVersionPermanent
+		n = 1 + binary.PutUvarint(payload[1:], uint64(msgID))
+	}
+
+	mac := s.computeMAC(payload[:n])
+	copy(payload[n:n+macSize], mac[:macSize])
+	return base64.RawURLEncoding.EncodeToString(payload[:n+macSize]), nil
+}
+
+// Verify validates token authenticity and optional expiry, returning the embedded msgID.
+func (s *Signer) Verify(token string) (int, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) < 1+1+macSize {
+		return 0, ErrInvalidToken
+	}
+
+	bodyLen := len(raw) - macSize
+	body := raw[:bodyLen]
+	tag := raw[bodyLen:]
+
+	expected := s.computeMAC(body)
+	if !hmac.Equal(tag, expected[:macSize]) {
+		return 0, ErrInvalidToken
+	}
+
+	ver := body[0]
+	idVal, idBytes := binary.Uvarint(body[1:])
+	if idBytes <= 0 || idVal == 0 || idVal > uint64(^uint(0)>>1) {
+		return 0, ErrInvalidToken
+	}
+	rest := body[1+idBytes:]
+
+	switch ver {
+	case tokenVersionPermanent:
+		if len(rest) != 0 {
+			return 0, ErrInvalidToken
+		}
+		return int(idVal), nil
+	case tokenVersionExpiring:
+		if len(rest) != 8 {
+			return 0, ErrInvalidToken
+		}
+		exp := int64(binary.BigEndian.Uint64(rest))
+		if s.now().Unix() > exp {
+			return 0, ErrExpiredToken
+		}
+		return int(idVal), nil
+	default:
+		return 0, ErrInvalidToken
+	}
+}
+
+func (s *Signer) computeMAC(data []byte) []byte {
+	h := hmac.New(sha256.New, s.key)
+	_, _ = h.Write(data)
+	return h.Sum(nil)
+}
+
+// SignAdminSession creates a domain-separated, expiring HMAC-SHA256 session or SSO token for subject.
+func (s *Signer) SignAdminSession(subject string, ttl time.Duration) (string, error) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" || len(subject) > 128 {
+		return "", fmt.Errorf("invalid admin subject")
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+
+	exp := uint64(s.now().Add(ttl).Unix())
+	body := make([]byte, 1+8+len(subject))
+	body[0] = tokenVersionAdminSession
+	binary.BigEndian.PutUint64(body[1:9], exp)
+	copy(body[9:], subject)
+
+	mac := s.computeMAC(append([]byte("tgdirl-admin:"), body...))
+	full := append(body, mac[:macSize]...)
+	return base64.RawURLEncoding.EncodeToString(full), nil
+}
+
+// VerifyAdminSession validates an admin session/SSO token created by SignAdminSession.
+func (s *Signer) VerifyAdminSession(token string) (string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(token))
+	if err != nil || len(raw) < 1+8+1+macSize {
+		return "", ErrInvalidToken
+	}
+
+	bodyLen := len(raw) - macSize
+	body := raw[:bodyLen]
+	tag := raw[bodyLen:]
+
+	if body[0] != tokenVersionAdminSession {
+		return "", ErrInvalidToken
+	}
+
+	expected := s.computeMAC(append([]byte("tgdirl-admin:"), body...))
+	if !hmac.Equal(tag, expected[:macSize]) {
+		return "", ErrInvalidToken
+	}
+
+	exp := int64(binary.BigEndian.Uint64(body[1:9]))
+	if s.now().Unix() > exp {
+		return "", ErrExpiredToken
+	}
+	return string(body[9:]), nil
+}
+
+// SanitizeFilename returns a safe single-segment filename suitable for HTTP paths
+// and Content-Disposition headers.
+func SanitizeFilename(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = path.Base(strings.TrimSpace(name))
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return "file.bin"
+	}
+
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '"' {
+			b.WriteByte('_')
+			continue
+		}
+		b.WriteRune(r)
+	}
+
+	clean := strings.TrimSpace(b.String())
+	if clean == "" || clean == "." || clean == ".." {
+		return "file.bin"
+	}
+
+	// Keep UTF-8 intact while clamping byte length to avoid overly long URLs/headers.
+	const maxBytes = 180
+	if len(clean) > maxBytes {
+		ext := path.Ext(clean)
+		if len(ext) > 24 {
+			ext = ""
+		}
+		limit := maxBytes - len(ext)
+		cut := 0
+		for i, r := range clean {
+			rLen := utf8.RuneLen(r)
+			if i+rLen > limit {
+				break
+			}
+			cut = i + rLen
+		}
+		clean = clean[:cut] + ext
+	}
+	return clean
+}
+
+// ContentDisposition builds an RFC 6266 / RFC 5987 Content-Disposition header value
+// with both an ASCII fallback filename and a UTF-8 filename* parameter.
+func ContentDisposition(dispositionType, filename string) string {
+	safe := SanitizeFilename(filename)
+
+	var asciiFallback strings.Builder
+	asciiFallback.Grow(len(safe))
+	for _, r := range safe {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' && r != ';' {
+			asciiFallback.WriteRune(r)
+		} else {
+			asciiFallback.WriteByte('_')
+		}
+	}
+	fb := asciiFallback.String()
+	if fb == "" {
+		fb = "file.bin"
+	}
+
+	encoded := strings.ReplaceAll(url.PathEscape(safe), "+", "%20")
+	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, dispositionType, fb, encoded)
+}
