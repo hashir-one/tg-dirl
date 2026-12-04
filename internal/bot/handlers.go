@@ -8,21 +8,33 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/telegram/message"
 	"github.com/gotd/td/telegram/message/markup"
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"go.uber.org/zap"
 	"golang.org/x/time/rate"
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/db"
 	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
 )
+
+// BotDatabase defines optional persistent PostgreSQL operations used by bot commands.
+type BotDatabase interface {
+	UpsertUser(ctx context.Context, userID, accessHash int64, username, firstName string) error
+	SetUserBanned(ctx context.Context, userID int64, banned bool) error
+	MarkUserBlocked(ctx context.Context, userID int64, blocked bool) error
+	ListBroadcastTargets(ctx context.Context) ([]db.UserTarget, error)
+	UserStats(ctx context.Context) (active, blocked, banned int64, err error)
+}
 
 // ServerStats exposes live streaming telemetry to the owner-only /stats command.
 type ServerStats struct {
@@ -47,10 +59,19 @@ type Handler struct {
 	stats    StatsProvider
 	state    *state.Store
 	nodes    *state.NodePool
+	db       BotDatabase
 
 	limitersMu   sync.Mutex
 	limiters     *lru.Cache[int64, *rate.Limiter]
 	lastRateLim  int
+	broadcasting atomic.Bool
+}
+
+// AttachDB enables persistent user directory, bans, and broadcast support on Handler.
+func (h *Handler) AttachDB(database BotDatabase) {
+	if h != nil {
+		h.db = database
+	}
 }
 
 // NewHandler wires a Handler onto dispatcher.
@@ -90,6 +111,20 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 	}
 
 	senderID, isPrivate := extractSenderAndPrivacy(msg)
+	if h.db != nil && senderID > 0 {
+		var accessHash int64
+		var uname, fname string
+		if uObj, ok := e.Users[senderID]; ok && uObj != nil {
+			accessHash = uObj.AccessHash
+			uname = uObj.Username
+			fname = uObj.FirstName
+		}
+		go func(id, hash int64, username, first string) {
+			uCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			_ = h.db.UpsertUser(uCtx, id, hash, username, first)
+		}(senderID, accessHash, uname, fname)
+	}
 	if h.cfg.IsUserBanned(senderID) {
 		if isPrivate {
 			_, _ = h.replySender(e, u).Text(ctx, "Your access to this bot has been restricted by an administrator.")
@@ -113,6 +148,8 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 			return h.handlePing(ctx, e, u)
 		case "/stats":
 			return h.handleStats(ctx, senderID, e, u)
+		case "/filestats":
+			return h.handleFileStats(ctx, senderID, e, u)
 		case "/admin":
 			return h.handleAdminCommand(ctx, senderID, e, u)
 		case "/ban":
@@ -121,6 +158,8 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 			return h.handleBanCommand(ctx, senderID, text, false, e, u)
 		case "/maintenance":
 			return h.handleMaintenanceCommand(ctx, senderID, text, e, u)
+		case "/broadcast":
+			return h.handleBroadcastCommand(ctx, senderID, msg, e, u)
 		case "/link":
 			if h.cfg.IsMaintenanceMode() && !h.cfg.IsOwner(senderID) {
 				_, _ = h.replySender(e, u).Text(ctx, "Bot is currently in maintenance mode. Please try again shortly.")
@@ -148,11 +187,6 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 }
 
 func (h *Handler) handleStart(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
-	maxHint := "2 GB"
-	if h.pool.HasUserWorkers() {
-		maxHint = "4 GB"
-	}
-
 	brand := h.cfg.GetBrandName()
 	lines := []styling.StyledTextOption{
 		styling.Bold(fmt.Sprintf("%s — Telegram Direct Link & Stream Bot", brand)),
@@ -162,8 +196,8 @@ func (h *Handler) handleStart(ctx context.Context, e tg.Entities, u *tg.UpdateNe
 		styling.Bold("IDM, FDM, Aria2, VLC, MX Player"),
 		styling.Plain(" and browsers.\n\n"),
 		styling.Plain("• Max supported file size: "),
-		styling.Bold(maxHint),
-		styling.Plain("\n• Commands: /ping, /link (or /link <count> up to 25), /help"),
+		styling.Bold("4 GB"),
+		styling.Plain("\n• Commands: /ping, /filestats, /link (or /link <count> up to 25), /help"),
 	}
 	if ttl := h.cfg.GetLinkTTL(); ttl > 0 {
 		lines = append(lines, styling.Plain(fmt.Sprintf("\n• Link lifetime: %s", ttl)))
@@ -187,21 +221,15 @@ func (h *Handler) handlePing(ctx context.Context, e tg.Entities, u *tg.UpdateNew
 	snaps := h.pool.Snapshots()
 
 	healthyBots := 0
-	healthyUsers := 0
 	for _, s := range snaps {
-		if !s.Healthy {
-			continue
-		}
-		if s.Kind == string(tginternal.WorkerUser) {
-			healthyUsers++
-		} else {
+		if s.Healthy {
 			healthyBots++
 		}
 	}
 
 	_, err := h.replySender(e, u).StyledText(ctx,
 		styling.Bold("Pong!"),
-		styling.Plain(fmt.Sprintf(" (%s)\nBot workers: %d | User workers (>2GB): %d", latency, healthyBots, healthyUsers)),
+		styling.Plain(fmt.Sprintf(" (%s)\nBot workers (0-4 GB): %d", latency, healthyBots)),
 	)
 	return err
 }
@@ -217,7 +245,13 @@ func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Uptime: %s | Maintenance: %t\n", time.Since(st.StartedAt).Round(time.Second), h.cfg.IsMaintenanceMode())
 	fmt.Fprintf(&sb, "Active streams: %d | Total requests: %d\n", st.ActiveStreams, st.TotalRequests)
-	fmt.Fprintf(&sb, "Total streamed: %s\n\nWorkers:\n", formatBytes(st.BytesServed))
+	fmt.Fprintf(&sb, "Total streamed: %s\n", formatBytes(st.BytesServed))
+	if h.db != nil {
+		if active, blocked, banned, err := h.db.UserStats(ctx); err == nil {
+			fmt.Fprintf(&sb, "Bot users: active=%d, blocked=%d, banned=%d\n", active, blocked, banned)
+		}
+	}
+	fmt.Fprintf(&sb, "\nWorkers:\n")
 	for _, w := range snaps {
 		status := "ready"
 		if !w.Healthy {
@@ -225,11 +259,7 @@ func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities
 		} else if w.CooldownSec > 0 {
 			status = fmt.Sprintf("cooldown %ds", w.CooldownSec)
 		}
-		extra := ""
-		if w.Kind == string(tginternal.WorkerUser) && w.Premium {
-			extra = " [premium]"
-		}
-		fmt.Fprintf(&sb, "- %s (%s%s): %s, active=%d\n", w.ID, w.Kind, extra, status, w.ActiveStreams)
+		fmt.Fprintf(&sb, "- %s (%s): %s, active=%d\n", w.ID, w.Kind, status, w.ActiveStreams)
 	}
 	if h.nodes != nil {
 		remotes := h.nodes.Statuses()
@@ -237,7 +267,7 @@ func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities
 			fmt.Fprintf(&sb, "\nRemote Worker Nodes (%s):\n", h.cfg.GetWorkerRoutingMode())
 			for _, rn := range remotes {
 				if rn.Healthy {
-					fmt.Fprintf(&sb, "- %s: online (%dms, active=%d, >2GB=%t)\n", rn.URL, rn.LatencyMS, rn.ActiveStreams, rn.SupportsLarge)
+					fmt.Fprintf(&sb, "- %s: online (%dms, active=%d)\n", rn.URL, rn.LatencyMS, rn.ActiveStreams)
 				} else {
 					fmt.Fprintf(&sb, "- %s: offline (%s)\n", rn.URL, rn.Error)
 				}
@@ -247,6 +277,35 @@ func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities
 
 	_, err := h.replySender(e, u).Text(ctx, sb.String())
 	return err
+}
+
+func (h *Handler) handleFileStats(ctx context.Context, senderID int64, e tg.Entities, u *tg.UpdateNewMessage) error {
+	if h.state == nil {
+		_, err := h.replySender(e, u).Text(ctx, "File statistics unavailable.")
+		return err
+	}
+	if !h.isOwnerOrOpenAdmin(senderID) && !h.allowRate(senderID) {
+		_, _ = h.replySender(e, u).Text(ctx, "Rate limit exceeded. Please wait briefly.")
+		return nil
+	}
+	sum, err := h.state.GetFileStatsSummary(ctx)
+	if err != nil {
+		_, rErr := h.replySender(e, u).Textf(ctx, "Failed retrieving statistics: %v", err)
+		return rErr
+	}
+
+	_, rErr := h.replySender(e, u).StyledText(ctx,
+		styling.Bold("File & Transfer Statistics (UTC)"),
+		styling.Plain(fmt.Sprintf("\n\nToday:\n• Files: %d (%s)\n• Streamed: %s",
+			sum.TodayFiles, formatBytes(sum.TodayBytes), formatBytes(sum.TodayStreamed))),
+		styling.Plain(fmt.Sprintf("\n\nYesterday:\n• Files: %d (%s)",
+			sum.YesterdayFiles, formatBytes(sum.YesterdayBytes))),
+		styling.Plain(fmt.Sprintf("\n\nLast 7 Days:\n• Files: %d (%s)",
+			sum.WeekFiles, formatBytes(sum.WeekBytes))),
+		styling.Plain(fmt.Sprintf("\n\nAll Time:\n• Total Files: %d (%s)\n• Total Streamed: %s",
+			sum.TotalFiles, formatBytes(sum.TotalBytes), formatBytes(sum.TotalStreamed))),
+	)
+	return rErr
 }
 
 func (h *Handler) handleAdminCommand(ctx context.Context, senderID int64, e tg.Entities, u *tg.UpdateNewMessage) error {
@@ -295,6 +354,9 @@ func (h *Handler) handleBanCommand(ctx context.Context, senderID int64, text str
 		_, rErr := h.replySender(e, u).Textf(ctx, "Failed: %v", err)
 		return rErr
 	}
+	if h.db != nil {
+		_ = h.db.SetUserBanned(ctx, targetID, ban)
+	}
 	action := "unbanned"
 	if ban {
 		action = "banned"
@@ -331,6 +393,106 @@ func (h *Handler) handleMaintenanceCommand(ctx context.Context, senderID int64, 
 	}
 	_, err := h.replySender(e, u).Textf(ctx, "Maintenance mode is now %s.", stateWord)
 	return err
+}
+
+func (h *Handler) handleBroadcastCommand(ctx context.Context, senderID int64, msg *tg.Message, e tg.Entities, u *tg.UpdateNewMessage) error {
+	if !h.isOwnerOrOpenAdmin(senderID) {
+		_, err := h.replySender(e, u).Text(ctx, "This command is restricted to bot owners.")
+		return err
+	}
+	if h.db == nil {
+		_, err := h.replySender(e, u).Text(ctx, "PostgreSQL is required for /broadcast user persistence. Set DATABASE_URL first.")
+		return err
+	}
+	replyHdr, ok := msg.ReplyTo.(*tg.MessageReplyHeader)
+	if !ok || replyHdr.ReplyToMsgID <= 0 {
+		_, err := h.replySender(e, u).Text(ctx, "Reply to the message you want to broadcast with /broadcast.")
+		return err
+	}
+	if !h.broadcasting.CompareAndSwap(false, true) {
+		_, err := h.replySender(e, u).Text(ctx, "A broadcast is already running.")
+		return err
+	}
+
+	fromPeer, err := resolveInputPeer(msg.PeerID, e)
+	if err != nil {
+		h.broadcasting.Store(false)
+		_, rErr := h.replySender(e, u).Textf(ctx, "Cannot resolve source chat: %v", err)
+		return rErr
+	}
+
+	targets, err := h.db.ListBroadcastTargets(ctx)
+	if err != nil {
+		h.broadcasting.Store(false)
+		_, rErr := h.replySender(e, u).Textf(ctx, "Failed loading users: %v", err)
+		return rErr
+	}
+	if len(targets) == 0 {
+		h.broadcasting.Store(false)
+		_, rErr := h.replySender(e, u).Text(ctx, "No active users recorded in database yet.")
+		return rErr
+	}
+
+	_, _ = h.replySender(e, u).Textf(ctx, "Starting broadcast to %d user(s)...", len(targets))
+	srcMsgID := replyHdr.ReplyToMsgID
+	replyToUserPeer := &tg.InputPeerUser{UserID: senderID}
+	if uObj, ok := e.Users[senderID]; ok && uObj != nil {
+		replyToUserPeer.AccessHash = uObj.AccessHash
+	}
+
+	go func() {
+		defer h.broadcasting.Store(false)
+		primary := h.pool.Primary()
+		if primary == nil {
+			return
+		}
+		var sent, failed, skipped int
+		start := time.Now()
+		for _, target := range targets {
+			if target.AccessHash == 0 {
+				skipped++
+				continue
+			}
+			for {
+				randID, rErr := primary.Client.RandInt64()
+				if rErr != nil {
+					randID = time.Now().UnixNano()
+				}
+				bCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				_, fErr := primary.API.MessagesForwardMessages(bCtx, &tg.MessagesForwardMessagesRequest{
+					FromPeer:   fromPeer,
+					ID:         []int{srcMsgID},
+					RandomID:   []int64{randID},
+					ToPeer:     &tg.InputPeerUser{UserID: target.UserID, AccessHash: target.AccessHash},
+					DropAuthor: true,
+				})
+				cancel()
+				if fErr == nil {
+					sent++
+					break
+				}
+				if d, ok := tgerr.AsFloodWait(fErr); ok {
+					time.Sleep(d + time.Second)
+					continue
+				}
+				if tgerr.Is(fErr, "USER_IS_BLOCKED", "INPUT_USER_DEACTIVATED", "PEER_ID_INVALID") {
+					uCtx, uCancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_ = h.db.MarkUserBlocked(uCtx, target.UserID, true)
+					uCancel()
+				}
+				failed++
+				break
+			}
+			time.Sleep(80 * time.Millisecond)
+		}
+
+		sCtx, sCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer sCancel()
+		summary := fmt.Sprintf("Broadcast completed in %s\n• Sent: %d\n• Blocked/Failed: %d\n• Skipped (no hash): %d",
+			time.Since(start).Round(time.Second), sent, failed, skipped)
+		_, _ = message.NewSender(primary.API).To(replyToUserPeer).Text(sCtx, summary)
+	}()
+	return nil
 }
 
 func (h *Handler) handleLinkCommand(ctx context.Context, senderID int64, text string, msg *tg.Message, e tg.Entities, u *tg.UpdateNewMessage) error {
@@ -466,12 +628,6 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 		return nil, "", err
 	}
 
-	threshold := h.cfg.GetLargeFileThreshold()
-	hasRemoteLarge := h.nodes != nil && len(h.nodes.HealthyMirrors(meta.Size, threshold)) > 0
-	if meta.Size > threshold && !h.pool.HasUserWorkers() && !hasRemoteLarge {
-		return nil, fmt.Sprintf("%s exceeds 2 GB bot limit without user session", meta.FileName), nil
-	}
-
 	fromPeer, err := resolveInputPeer(msg.PeerID, e)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve source peer: %w", err)
@@ -524,9 +680,9 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 	streamURL := fmt.Sprintf("%s/stream/%s/%s", baseURL, token, escapedName)
 	watchURL := fmt.Sprintf("%s/watch/%s/%s", baseURL, token, escapedName)
 
-	tierLabel := "Bot Pool (<= 2 GB)"
-	if meta.Size > threshold {
-		tierLabel = "User Session Pool (> 2 GB)"
+	tierLabel := fmt.Sprintf("Multi-Bot Pool (%d bot, 0-4 GB)", max(1, h.pool.HealthyBotCount()))
+	if bots := h.pool.HealthyBotCount(); bots > 1 {
+		tierLabel = fmt.Sprintf("Multi-Bot Pool (%d bots, 0-4 GB)", bots)
 	}
 
 	if h.state != nil {
@@ -545,7 +701,7 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 	var metaURL string
 	routingMode := h.cfg.GetWorkerRoutingMode()
 	if h.nodes != nil && routingMode != "off" {
-		mirrors := h.nodes.HealthyMirrors(meta.Size, threshold)
+		mirrors := h.nodes.HealthyMirrors()
 		if len(mirrors) > 0 {
 			metaURL = fmt.Sprintf("%s/meta/%s/%s.metalink", baseURL, token, escapedName)
 			if routingMode == "mirror" {
@@ -584,12 +740,7 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 		return rErr
 	}
 	if skipReason != "" {
-		_, rErr := h.replySender(e, u).StyledText(ctx,
-			styling.Bold("File exceeds 2 GB bot limit"),
-			styling.Plain(fmt.Sprintf("\n\n%s. Configure ", skipReason)),
-			styling.Code("USER_SESSION_STRINGS"),
-			styling.Plain(" on the server for >2 GB streaming."),
-		)
+		_, rErr := h.replySender(e, u).Textf(ctx, "Skipped: %s", skipReason)
 		return rErr
 	}
 

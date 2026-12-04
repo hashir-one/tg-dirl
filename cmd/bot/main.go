@@ -18,6 +18,7 @@ import (
 	"tg-dirl/internal/bot"
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/db"
 	"tg-dirl/internal/server"
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
@@ -31,15 +32,6 @@ func main() {
 
 	if *healthcheck {
 		os.Exit(runHealthcheck())
-	}
-
-	args := flag.Args()
-	if len(args) > 0 && args[0] == "login" {
-		if err := runLogin(*envPath); err != nil {
-			fmt.Fprintf(os.Stderr, "login error: %v\n", err)
-			os.Exit(1)
-		}
-		return
 	}
 
 	if err := runServer(*envPath); err != nil {
@@ -65,32 +57,6 @@ func runHealthcheck() int {
 	return 0
 }
 
-func runLogin(envPath string) error {
-	cfg, err := config.Load(envPath)
-	if err != nil {
-		return err
-	}
-	if err := cfg.ValidateAPICreds(); err != nil {
-		return fmt.Errorf("%w (set API_ID and API_HASH in env or %s)", err, envPath)
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	fmt.Println("Starting interactive Telegram MTProto user login for >2 GB streaming support...")
-	sessionStr, self, err := tginternal.RunInteractiveLogin(ctx, cfg.APIID, cfg.APIHash)
-	if err != nil {
-		return err
-	}
-
-	fmt.Printf("\nAuthenticated as %s %s (ID: %d, Premium: %v)\n",
-		self.FirstName, self.LastName, self.ID, self.Premium)
-	fmt.Println("Add this account as a member/admin of your LOG_CHANNEL, then set:")
-	fmt.Printf("\nUSER_SESSION_STRING=%s\n\n", sessionStr)
-	fmt.Println("WARNING: Never run the exact same USER_SESSION_STRING simultaneously on two servers (AUTH_KEY_DUPLICATED).")
-	return nil
-}
-
 func runServer(envPath string) error {
 	cfg, err := config.Load(envPath)
 	if err != nil {
@@ -104,12 +70,33 @@ func runServer(envPath string) error {
 	log := newTeeLogger(cfg.AtomicLogLevel, logSink)
 	defer func() { _ = log.Sync() }()
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var pgStore *db.Store
+	if cfg.DatabaseURL != "" {
+		opened, dbErr := db.Open(ctx, cfg.DatabaseURL, log)
+		if dbErr != nil {
+			log.Warn("PostgreSQL unavailable; continuing with local JSON storage", zap.Error(dbErr))
+		} else {
+			pgStore = opened
+			defer pgStore.Close()
+			log.Info("PostgreSQL connected", zap.String("node_key", cfg.NodeKey()))
+			if sErr := cfg.AttachSettingsBackend(ctx, pgStore); sErr != nil {
+				log.Warn("Failed syncing runtime settings with PostgreSQL", zap.Error(sErr))
+			}
+			if bannedIDs, bErr := pgStore.LoadBannedUserIDs(ctx); bErr == nil && len(bannedIDs) > 0 {
+				cfg.MergeBannedUsers(bannedIDs)
+			}
+		}
+	}
+
 	if cfg.GeneratedSecret {
 		log.Warn("SECRET_KEY is not set; generated an ephemeral key (direct links will invalidate on restart)",
 			zap.String("fingerprint", cfg.SecretFingerprint()),
 		)
 	} else if cfg.PersistedSecret {
-		log.Info("Auto-generated SECRET_KEY persisted to DATA_DIR/settings.json",
+		log.Info("Auto-generated SECRET_KEY persisted",
 			zap.String("data_dir", cfg.DataDir),
 			zap.String("fingerprint", cfg.SecretFingerprint()),
 		)
@@ -121,14 +108,11 @@ func runServer(envPath string) error {
 			zap.String("admin_url", cfg.GetBaseURL()+"/admin"),
 		)
 	}
-	if len(cfg.UserSessionStrings) == 0 {
-		log.Warn("No USER_SESSION_STRINGS configured; files above 2 GB will be declined until a user session is added (run `tg-dirl login`)")
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	st := state.NewStore(cfg.DataDir, logSink)
+	if pgStore != nil {
+		st.AttachDatabase(ctx, pgStore)
+	}
 	nodePool := state.NewNodePool(cfg.GetBaseURL, cfg.GetWorkerNodes())
 	kaEnabled, kaInterval, _, _ := cfg.GetKeepAliveConfig()
 	keepAlive := state.NewKeepAlivePinger(kaEnabled, kaInterval, cfg.GetKeepAliveTargets(), log)
@@ -148,7 +132,10 @@ func runServer(envPath string) error {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
 	} else {
 		nodePool.Start(ctx)
-		_ = bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)
+		h := bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)
+		if pgStore != nil {
+			h.AttachDB(pgStore)
+		}
 	}
 
 	httpErrCh := make(chan error, 1)
@@ -162,6 +149,7 @@ func runServer(envPath string) error {
 	if err := pool.Start(ctx); err != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = httpSrv.Shutdown(shutdownCtx)
+		_ = st.Flush(shutdownCtx)
 		cancel()
 		return fmt.Errorf("start telegram pool: %w", err)
 	}
@@ -172,6 +160,9 @@ func runServer(envPath string) error {
 	case err := <-httpErrCh:
 		if err != nil {
 			pool.Stop()
+			fCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = st.Flush(fCtx)
+			fCancel()
 			return fmt.Errorf("http server error: %w", err)
 		}
 	}
@@ -182,6 +173,9 @@ func runServer(envPath string) error {
 		log.Warn("HTTP graceful shutdown timeout", zap.Error(err))
 	}
 	pool.Stop()
+	if err := st.Flush(shutdownCtx); err != nil {
+		log.Warn("Failed flushing usage deltas to PostgreSQL", zap.Error(err))
+	}
 	log.Info("tg-dirl stopped cleanly")
 	return nil
 }

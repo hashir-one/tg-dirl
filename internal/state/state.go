@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"go.uber.org/zap/zapcore"
+
+	"tg-dirl/internal/db"
 )
 
 const (
@@ -17,7 +20,18 @@ const (
 	maxRecentFiles = 150
 	bwWindowSec    = 60
 	recentFileName = "recent_files.json"
+	flushInterval  = 5 * time.Second
 )
+
+// PersistentDB defines the database operations used by Store for cluster-shared state.
+type PersistentDB interface {
+	Ping(ctx context.Context) error
+	RecordRecentFile(ctx context.Context, rec db.RecentFileRecord) error
+	ListRecentFiles(ctx context.Context, limit int) ([]db.RecentFileRecord, error)
+	DeleteRecentFile(ctx context.Context, msgID int) (bool, error)
+	FlushUsageDeltas(ctx context.Context, dlByMsg map[int]int64, bytesByMsg map[int]int64, dailyStreamed map[string]int64) error
+	GetStatsSummary(ctx context.Context) (db.FileStatsSummary, error)
+}
 
 // LogEntry is a structured in-memory log record surfaced in the Admin Panel.
 type LogEntry struct {
@@ -220,31 +234,103 @@ type RecentFile struct {
 	Engine      string    `json:"engine"`
 	RequestedBy int64     `json:"requested_by"`
 	Downloads   int64     `json:"downloads"`
+	BytesServed int64     `json:"bytes_served,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Store holds shared runtime observability state (bandwidth, logs, recent files).
+// Store holds shared runtime observability state (bandwidth, logs, recent files)
+// with optional asynchronous PostgreSQL synchronization.
 type Store struct {
 	dataDir   string
 	Bandwidth *BandwidthTracker
 	Logs      *LogSink
 
-	mu      sync.RWMutex
-	files   []RecentFile
-	dirty   bool
-	saving  bool
+	mu     sync.RWMutex
+	files  []RecentFile
+	dirty  bool
+	saving bool
+
+	dbMu              sync.RWMutex
+	pdb               PersistentDB
+	pendingDownloads  map[int]int64
+	pendingBytesByMsg map[int]int64
+	pendingDailyBytes map[string]int64
 }
 
 // NewStore initializes a state Store backed optionally by dataDir/recent_files.json.
 func NewStore(dataDir string, logs *LogSink) *Store {
 	s := &Store{
-		dataDir:   strings.TrimSpace(dataDir),
-		Bandwidth: NewBandwidthTracker(),
-		Logs:      logs,
-		files:     make([]RecentFile, 0, maxRecentFiles),
+		dataDir:           strings.TrimSpace(dataDir),
+		Bandwidth:         NewBandwidthTracker(),
+		Logs:              logs,
+		files:             make([]RecentFile, 0, maxRecentFiles),
+		pendingDownloads:  make(map[int]int64),
+		pendingBytesByMsg: make(map[int]int64),
+		pendingDailyBytes: make(map[string]int64),
 	}
 	s.loadRecentFiles()
 	return s
+}
+
+// AttachDatabase enables optional PostgreSQL persistence and starts background batched delta flushing.
+func (s *Store) AttachDatabase(ctx context.Context, pdb PersistentDB) {
+	if s == nil || pdb == nil {
+		return
+	}
+	s.dbMu.Lock()
+	s.pdb = pdb
+	s.dbMu.Unlock()
+
+	lCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if recs, err := pdb.ListRecentFiles(lCtx, maxRecentFiles); err == nil && len(recs) > 0 {
+		s.mu.Lock()
+		s.files = recordsToRecentFiles(recs)
+		s.mu.Unlock()
+	}
+	cancel()
+
+	go func() {
+		ticker := time.NewTicker(flushInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				fCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = s.Flush(fCtx)
+				fCancel()
+				return
+			case <-ticker.C:
+				fCtx, fCancel := context.WithTimeout(ctx, 5*time.Second)
+				_ = s.Flush(fCtx)
+				fCancel()
+			}
+		}
+	}()
+}
+
+// HasDatabase reports whether a PostgreSQL store is attached.
+func (s *Store) HasDatabase() bool {
+	if s == nil {
+		return false
+	}
+	s.dbMu.RLock()
+	has := s.pdb != nil
+	s.dbMu.RUnlock()
+	return has
+}
+
+// DatabaseHealthy probes the attached PostgreSQL backend if present.
+func (s *Store) DatabaseHealthy(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	s.dbMu.RLock()
+	pdb := s.pdb
+	s.dbMu.RUnlock()
+	if pdb == nil {
+		return false
+	}
+	return pdb.Ping(ctx) == nil
 }
 
 func (s *Store) loadRecentFiles() {
@@ -282,6 +368,9 @@ func (s *Store) RecordFile(rec RecentFile) {
 			if rec.Downloads == 0 {
 				rec.Downloads = s.files[i].Downloads
 			}
+			if rec.BytesServed == 0 {
+				rec.BytesServed = s.files[i].BytesServed
+			}
 			s.files = append(s.files[:i], s.files[i+1:]...)
 			break
 		}
@@ -292,9 +381,31 @@ func (s *Store) RecordFile(rec RecentFile) {
 	}
 	s.scheduleSaveLocked()
 	s.mu.Unlock()
+
+	s.dbMu.RLock()
+	pdb := s.pdb
+	s.dbMu.RUnlock()
+	if pdb != nil {
+		go func(r RecentFile) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = pdb.RecordRecentFile(ctx, db.RecentFileRecord{
+				MsgID:       r.MsgID,
+				Token:       r.Token,
+				FileName:    r.FileName,
+				Size:        r.Size,
+				MimeType:    r.MimeType,
+				Engine:      r.Engine,
+				RequestedBy: r.RequestedBy,
+				Downloads:   r.Downloads,
+				BytesServed: r.BytesServed,
+				CreatedAt:   r.CreatedAt,
+			})
+		}(rec)
+	}
 }
 
-// IncrementDownload increments the download counter for msgID.
+// IncrementDownload increments the download counter for msgID locally and buffers it for PostgreSQL flush.
 func (s *Store) IncrementDownload(msgID int) {
 	if s == nil || msgID <= 0 {
 		return
@@ -308,23 +419,108 @@ func (s *Store) IncrementDownload(msgID int) {
 		}
 	}
 	s.mu.Unlock()
+
+	s.dbMu.Lock()
+	if s.pdb != nil {
+		s.pendingDownloads[msgID]++
+	}
+	s.dbMu.Unlock()
 }
 
-// DeleteFile removes msgID from recent file history.
+// RecordBytesStreamed buffers served byte counts per file and UTC day for asynchronous PostgreSQL sync.
+func (s *Store) RecordBytesStreamed(msgID int, n int64) {
+	if s == nil || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if msgID > 0 {
+		for i := range s.files {
+			if s.files[i].MsgID == msgID {
+				s.files[i].BytesServed += n
+				s.scheduleSaveLocked()
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	s.dbMu.Lock()
+	if s.pdb != nil {
+		if msgID > 0 {
+			s.pendingBytesByMsg[msgID] += n
+		}
+		day := time.Now().UTC().Format("2006-01-02")
+		s.pendingDailyBytes[day] += n
+	}
+	s.dbMu.Unlock()
+}
+
+// Flush drains buffered download/byte counters and persists them to PostgreSQL.
+func (s *Store) Flush(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.dbMu.Lock()
+	pdb := s.pdb
+	if pdb == nil || (len(s.pendingDownloads) == 0 && len(s.pendingBytesByMsg) == 0 && len(s.pendingDailyBytes) == 0) {
+		s.dbMu.Unlock()
+		return nil
+	}
+	dl := s.pendingDownloads
+	byMsg := s.pendingBytesByMsg
+	daily := s.pendingDailyBytes
+	s.pendingDownloads = make(map[int]int64)
+	s.pendingBytesByMsg = make(map[int]int64)
+	s.pendingDailyBytes = make(map[string]int64)
+	s.dbMu.Unlock()
+
+	if err := pdb.FlushUsageDeltas(ctx, dl, byMsg, daily); err != nil {
+		// Re-queue failed deltas so counters are preserved until DB reconnects.
+		s.dbMu.Lock()
+		for k, v := range dl {
+			s.pendingDownloads[k] += v
+		}
+		for k, v := range byMsg {
+			s.pendingBytesByMsg[k] += v
+		}
+		for k, v := range daily {
+			s.pendingDailyBytes[k] += v
+		}
+		s.dbMu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// DeleteFile removes msgID from recent file history (both local store and PostgreSQL).
 func (s *Store) DeleteFile(msgID int) bool {
 	if s == nil || msgID <= 0 {
 		return false
 	}
+	deletedLocal := false
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for i := range s.files {
 		if s.files[i].MsgID == msgID {
 			s.files = append(s.files[:i], s.files[i+1:]...)
 			s.scheduleSaveLocked()
+			deletedLocal = true
+			break
+		}
+	}
+	s.mu.Unlock()
+
+	s.dbMu.RLock()
+	pdb := s.pdb
+	s.dbMu.RUnlock()
+	if pdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		deletedDB, err := pdb.DeleteRecentFile(ctx, msgID)
+		cancel()
+		if err == nil && deletedDB {
 			return true
 		}
 	}
-	return false
+	return deletedLocal
 }
 
 // ListFiles returns a snapshot copy of tracked recent files (newest first).
@@ -332,10 +528,89 @@ func (s *Store) ListFiles() []RecentFile {
 	if s == nil {
 		return nil
 	}
+	s.dbMu.RLock()
+	pdb := s.pdb
+	s.dbMu.RUnlock()
+	if pdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		recs, err := pdb.ListRecentFiles(ctx, maxRecentFiles)
+		cancel()
+		if err == nil {
+			out := recordsToRecentFiles(recs)
+			s.mu.Lock()
+			s.files = out
+			s.mu.Unlock()
+			cp := make([]RecentFile, len(out))
+			copy(cp, out)
+			return cp
+		}
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]RecentFile, len(s.files))
 	copy(out, s.files)
+	return out
+}
+
+// GetFileStatsSummary returns cluster transfer statistics from PostgreSQL (or local memory fallback).
+func (s *Store) GetFileStatsSummary(ctx context.Context) (db.FileStatsSummary, error) {
+	var out db.FileStatsSummary
+	if s == nil {
+		return out, nil
+	}
+	_ = s.Flush(ctx)
+
+	s.dbMu.RLock()
+	pdb := s.pdb
+	s.dbMu.RUnlock()
+	if pdb != nil {
+		return pdb.GetStatsSummary(ctx)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+	weekCutoff := now.AddDate(0, 0, -7)
+	for _, f := range s.files {
+		out.TotalFiles++
+		out.TotalBytes += f.Size
+		out.TotalStreamed += f.BytesServed
+		day := f.CreatedAt.UTC().Format("2006-01-02")
+		if day == today {
+			out.TodayFiles++
+			out.TodayBytes += f.Size
+			out.TodayStreamed += f.BytesServed
+		} else if day == yesterday {
+			out.YesterdayFiles++
+			out.YesterdayBytes += f.Size
+		}
+		if !f.CreatedAt.UTC().Before(weekCutoff) {
+			out.WeekFiles++
+			out.WeekBytes += f.Size
+		}
+	}
+	return out, nil
+}
+
+func recordsToRecentFiles(recs []db.RecentFileRecord) []RecentFile {
+	out := make([]RecentFile, len(recs))
+	for i, r := range recs {
+		out[i] = RecentFile{
+			MsgID:       r.MsgID,
+			Token:       r.Token,
+			FileName:    r.FileName,
+			Size:        r.Size,
+			MimeType:    r.MimeType,
+			Engine:      r.Engine,
+			RequestedBy: r.RequestedBy,
+			Downloads:   r.Downloads,
+			BytesServed: r.BytesServed,
+			CreatedAt:   r.CreatedAt,
+		}
+	}
 	return out
 }
 

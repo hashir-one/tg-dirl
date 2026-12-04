@@ -54,10 +54,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	downloadURL := fmt.Sprintf("%s/dl/%s/%s", baseURL, token, escapedName)
 
 	isVideo, isAudio, isImage, videoType := classifyMediaForPlayer(meta.FileName, meta.MimeType)
-	tier := "Bot Pool (<= 2 GB)"
-	if meta.Size > s.cfg.GetLargeFileThreshold() {
-		tier = "User Session Pool (> 2 GB)"
-	}
+	tier := "Multi-Bot Pool (0-4 GB)"
 
 	rendered := web.RenderWatchHTML(web.WatchViewData{
 		BrandName:       s.cfg.GetBrandName(),

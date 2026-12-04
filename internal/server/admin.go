@@ -33,8 +33,6 @@ type AdminPool interface {
 	Snapshots() []tginternal.WorkerSnapshot
 	PingWorkers(ctx context.Context) []tginternal.WorkerPing
 	ClearWorkerCooldown(id string) bool
-	HasUserWorkers() bool
-	AddLiveUserSession(ctx context.Context, rawSess string) (*tginternal.WorkerSnapshot, error)
 }
 
 // CacheController exposes chunk cache telemetry and runtime resizing.
@@ -197,7 +195,7 @@ func (s *Server) setAdminCookie(w http.ResponseWriter, r *http.Request, val stri
 	})
 }
 
-func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 
@@ -252,6 +250,11 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 
+	dbConnected := false
+	if s.state != nil && s.state.HasDatabase() {
+		dbConnected = s.state.DatabaseHealthy(r.Context())
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":                  s.isReady(),
 		"uptime_sec":             int64(time.Since(s.startedAt).Seconds()),
@@ -261,6 +264,11 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
 		"maintenance_mode":       s.cfg.IsMaintenanceMode(),
 		"max_concurrent_streams": s.cfg.GetMaxConcurrentStreams(),
 		"max_streams_per_ip":     s.cfg.GetMaxStreamsPerIP(),
+		"database": map[string]any{
+			"configured": s.cfg.DatabaseURL != "",
+			"connected":  dbConnected,
+			"mode":       s.cfg.GetBootSummary().DatabaseMode,
+		},
 		"stats": map[string]any{
 			"active_streams": s.activeStreams.Load(),
 			"bytes_served":   s.bytesServed.Load(),
@@ -310,7 +318,6 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	}
 	s.syncRuntimeDeps(updated, true)
 	s.log.Info("Runtime settings updated via Admin Panel",
-		zap.String("routing", updated.UserSessionRouting),
 		zap.Int("prefetch", updated.StreamPrefetchChunks),
 		zap.Bool("maintenance", updated.MaintenanceMode),
 		zap.Bool("keepalive", updated.KeepAliveEnabled),
@@ -418,72 +425,6 @@ func (s *Server) handleAdminRemoteWorkerSSO(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	http.Redirect(w, r, target+"/admin/sso?token="+url.QueryEscape(tok), http.StatusFound)
-}
-
-func (s *Server) getWebLogin() *tginternal.WebLoginManager {
-	s.webLoginOnce.Do(func() {
-		s.webLogin = tginternal.NewWebLoginManager(s.cfg.APIID, s.cfg.APIHash)
-	})
-	return s.webLogin
-}
-
-func (s *Server) handleAdminSessionLoginStart(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Phone string `json:"phone"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
-		return
-	}
-	st, err := s.getWebLogin().Start(r.Context(), req.Phone)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, st)
-}
-
-func (s *Server) handleAdminSessionLoginVerify(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		LoginID  string `json:"login_id"`
-		Code     string `json:"code"`
-		Password string `json:"password"`
-		Attach   bool   `json:"attach"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
-		return
-	}
-	st, err := s.getWebLogin().Submit(r.Context(), req.LoginID, req.Code, req.Password)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-
-	resp := map[string]any{
-		"login_id":       st.LoginID,
-		"status":         st.Status,
-		"delivery":       st.Delivery,
-		"user_id":        st.UserID,
-		"name":           st.Name,
-		"username":       st.Username,
-		"premium":        st.Premium,
-		"session_string": st.SessionString,
-	}
-
-	if st.Status == "done" && st.SessionString != "" && req.Attach && s.adminPool != nil {
-		snap, aErr := s.adminPool.AddLiveUserSession(r.Context(), st.SessionString)
-		if aErr != nil {
-			s.log.Warn("Generated user session via Web OTP, but live pool attach failed", zap.Error(aErr), zap.Int64("user_id", st.UserID))
-			resp["attached"] = false
-			resp["attach_error"] = aErr.Error()
-		} else {
-			s.log.Info("Live user session attached via Admin Web OTP", zap.String("worker", snap.ID), zap.Int64("user_id", st.UserID))
-			resp["attached"] = true
-			resp["worker"] = snap
-		}
-	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAdminClearCooldown(w http.ResponseWriter, r *http.Request) {

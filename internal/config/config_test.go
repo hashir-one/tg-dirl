@@ -1,11 +1,35 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+type memSettingsBackend struct {
+	data map[string][]byte
+}
+
+func (m *memSettingsBackend) LoadSettingsPayload(_ context.Context, nodeKey string) ([]byte, error) {
+	if raw, ok := m.data[nodeKey]; ok {
+		cp := make([]byte, len(raw))
+		copy(cp, raw)
+		return cp, nil
+	}
+	return nil, nil
+}
+
+func (m *memSettingsBackend) SaveSettingsPayload(_ context.Context, nodeKey string, payload []byte) error {
+	if m.data == nil {
+		m.data = make(map[string][]byte)
+	}
+	cp := make([]byte, len(payload))
+	copy(cp, payload)
+	m.data[nodeKey] = cp
+	return nil
+}
 
 func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -13,7 +37,7 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 	t.Setenv("API_ID", "123456")
 	t.Setenv("API_HASH", "test-api-hash")
 	t.Setenv("BOT_TOKEN", "123:testbot")
-	t.Setenv("LOG_CHANNEL", "-1001234567890")
+	t.Setenv("LOG_CHANNEL", "-1006006405126")
 	t.Setenv("OWNER_IDS", "2139560486")
 	t.Setenv("SECRET_KEY", "")
 	t.Setenv("ADMIN_PASSWORD", "")
@@ -36,13 +60,11 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 	}
 
 	prefetch := 8
-	routing := "all"
 	brand := "Aurora Stream"
 	maint := true
 	newPass := "s3cure-pass-99"
 	updated, err := cfg.ApplyRuntimePatch(RuntimePatch{
 		StreamPrefetchChunks: &prefetch,
-		UserSessionRouting:   &routing,
 		BrandName:            &brand,
 		MaintenanceMode:      &maint,
 		NewAdminPassword:     &newPass,
@@ -50,7 +72,7 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyRuntimePatch failed: %v", err)
 	}
-	if updated.StreamPrefetchChunks != 8 || updated.UserSessionRouting != "all" || updated.BrandName != "Aurora Stream" || !updated.MaintenanceMode {
+	if updated.StreamPrefetchChunks != 8 || updated.BrandName != "Aurora Stream" || !updated.MaintenanceMode {
 		t.Fatalf("unexpected updated snapshot: %+v", updated)
 	}
 	if !cfg.VerifyAdminCredentials("admin", "s3cure-pass-99") {
@@ -72,8 +94,8 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Load failed: %v", err)
 	}
-	if cfg2.GetStreamPrefetchChunks() != 8 || cfg2.GetUserSessionRouting() != "all" || !cfg2.IsUserBanned(9999) {
-		t.Fatalf("persisted overrides lost on reload: prefetch=%d routing=%s", cfg2.GetStreamPrefetchChunks(), cfg2.GetUserSessionRouting())
+	if cfg2.GetStreamPrefetchChunks() != 8 || !cfg2.IsUserBanned(9999) {
+		t.Fatalf("persisted overrides lost on reload: prefetch=%d", cfg2.GetStreamPrefetchChunks())
 	}
 	if !cfg2.VerifyAdminCredentials("admin", "s3cure-pass-99") {
 		t.Fatalf("persisted admin password failed after reload")
@@ -85,38 +107,50 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("BOT_MODE", "worker")
+	t.Setenv("BASE_URL", "https://files.hxdev.in")
 	t.Setenv("WORKER_NODES", "https://w1.koyeb.app/, https://w2.koyeb.app")
-	t.Setenv("WORKER_ROUTING_MODE", "redirect")
+	t.Setenv("WORKER_ROUTING_MODE", "split")
 	cfgWorker, err := Load("")
 	if err != nil {
 		t.Fatalf("worker mode Load failed: %v", err)
 	}
-	if !cfgWorker.IsWorkerMode() {
-		t.Fatalf("expected IsWorkerMode=true")
+	if !cfgWorker.IsWorkerMode() || cfgWorker.NodeKey() != "files.hxdev.in" {
+		t.Fatalf("unexpected worker metadata: workerMode=%v nodeKey=%q", cfgWorker.IsWorkerMode(), cfgWorker.NodeKey())
 	}
 	if len(cfgWorker.GetWorkerNodes()) != 2 || cfgWorker.GetWorkerNodes()[0] != "https://w1.koyeb.app" {
 		t.Fatalf("unexpected normalized worker nodes: %v", cfgWorker.GetWorkerNodes())
 	}
 
-	// Persisted extra user sessions from Web OTP must reload across restarts without appearing in env export.
-	if err := cfgWorker.AddPersistedUserSession("dummy-web-otp-session-abc"); err != nil {
-		t.Fatalf("AddPersistedUserSession failed: %v", err)
+	// Attach remote SettingsBackend (simulating PostgreSQL) and verify ephemeral container recovery.
+	backend := &memSettingsBackend{}
+	if err := cfgWorker.AttachSettingsBackend(context.Background(), backend); err != nil {
+		t.Fatalf("AttachSettingsBackend failed: %v", err)
 	}
-	if strings.Contains(cfgWorker.RenderEnvExport(), "dummy-web-otp-session-abc") {
-		t.Fatalf("RenderEnvExport leaked secret user session string")
+	p2 := 2
+	wBrand := "Koyeb Node Synced"
+	if _, err := cfgWorker.ApplyRuntimePatch(RuntimePatch{
+		StreamPrefetchChunks: &p2,
+		BrandName:            &wBrand,
+	}); err != nil {
+		t.Fatalf("ApplyRuntimePatch with backend failed: %v", err)
 	}
-	cfgWorkerReload, err := Load("")
+	if strings.Contains(cfgWorker.RenderEnvExport(), "USER_SESSION") {
+		t.Fatalf("unexpected legacy USER_SESSION in env export")
+	}
+
+	// Simulate fresh Koyeb container (empty DATA_DIR) restoring settings from PostgreSQL.
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("STREAM_PREFETCH_CHUNKS", "4")
+	t.Setenv("BRAND_NAME", "ResetName")
+	cfgFresh, err := Load("")
 	if err != nil {
-		t.Fatalf("worker reload failed: %v", err)
+		t.Fatalf("fresh Load failed: %v", err)
 	}
-	found := false
-	for _, s := range cfgWorkerReload.UserSessionStrings {
-		if s == "dummy-web-otp-session-abc" {
-			found = true
-		}
+	if err := cfgFresh.AttachSettingsBackend(context.Background(), backend); err != nil {
+		t.Fatalf("AttachSettingsBackend on fresh container failed: %v", err)
 	}
-	if !found {
-		t.Fatalf("persisted extra user session missing on reload: %v", cfgWorkerReload.UserSessionStrings)
+	if cfgFresh.GetStreamPrefetchChunks() != 2 || cfgFresh.GetBrandName() != "Koyeb Node Synced" {
+		t.Fatalf("expected backend sync to restore prefetch=2 & brand, got prefetch=%d brand=%q", cfgFresh.GetStreamPrefetchChunks(), cfgFresh.GetBrandName())
 	}
 }
 
@@ -126,14 +160,14 @@ func TestKeepAliveDefaultsPatchAndLegacySettingsMigration(t *testing.T) {
 	t.Setenv("API_ID", "123456")
 	t.Setenv("API_HASH", "test-api-hash")
 	t.Setenv("BOT_TOKEN", "123:testbot")
-	t.Setenv("LOG_CHANNEL", "-1001234567890")
+	t.Setenv("LOG_CHANNEL", "-1006006405126")
 	t.Setenv("BOT_MODE", "full")
 	t.Setenv("BASE_URL", "https://main.example")
 	t.Setenv("WORKER_NODES", "https://w1.example/,https://main.example")
 	t.Setenv("KEEPALIVE_URLS", "https://extra.example/health,https://w1.example")
 
-	// Simulate an older persisted settings.json with keepalive_* fields absent (0 / false).
-	legacy := `{"version":1,"runtime":{"base_url":"https://main.example","worker_nodes":["https://w1.example"],"worker_routing_mode":"mirror"}}`
+	// Simulate an older persisted settings.json containing legacy >2GB fields alongside missing keepalive_*.
+	legacy := `{"version":1,"runtime":{"base_url":"https://main.example","user_session_routing":"above_2gb","large_file_threshold_bytes":2097152000,"worker_nodes":["https://w1.example"],"worker_routing_mode":"mirror"}}`
 	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}

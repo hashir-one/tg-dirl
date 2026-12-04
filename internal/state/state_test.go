@@ -2,13 +2,17 @@ package state
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.uber.org/zap"
+
+	"tg-dirl/internal/db"
 )
 
 func TestStoreRecentFilesBandwidthAndLogs(t *testing.T) {
@@ -70,39 +74,25 @@ func TestNodePoolLeastLoadedAndLoopGuard(t *testing.T) {
 		Healthy:       true,
 		Ready:         true,
 		ActiveStreams: 4,
-		SupportsLarge: true,
 	}
 	np.statuses["https://worker-b.example"] = RemoteNodeStatus{
 		URL:           "https://worker-b.example",
 		Healthy:       true,
 		Ready:         true,
 		ActiveStreams: 1,
-		SupportsLarge: false,
 	}
 	np.mu.Unlock()
 
-	// Small file routes to least-loaded worker-b.
-	target, ok := np.PickRedirectTarget(100, 2000, false, 0)
+	// Redirect routes to least-loaded worker-b.
+	target, ok := np.PickRedirectTarget(false, 0)
 	if !ok || target != "https://worker-b.example" {
 		t.Fatalf("expected least-loaded worker-b, got %q ok=%v", target, ok)
 	}
 
-	// Large file only routes to supports_large=true worker-a.
-	targetLarge, ok := np.PickRedirectTarget(5000, 2000, false, 0)
-	if !ok || targetLarge != "https://worker-a.example" {
-		t.Fatalf("expected large-capable worker-a, got %q ok=%v", targetLarge, ok)
-	}
-
 	// PickSplitTarget must distribute evenly round-robin across eligible nodes + self.
-	np.mu.Lock()
-	b := np.statuses["https://worker-b.example"]
-	b.SupportsLarge = true
-	np.statuses["https://worker-b.example"] = b
-	np.mu.Unlock()
-
 	counts := map[string]int{}
 	for i := 0; i < 9; i++ {
-		tgt, picked := np.PickSplitTarget(5000, 2000, true)
+		tgt, picked := np.PickSplitTarget(true)
 		if !picked {
 			tgt = "self"
 		}
@@ -160,5 +150,92 @@ func TestKeepAlivePingerSweep(t *testing.T) {
 	}
 	if okHits.Load() <= autoHitsBefore {
 		t.Fatalf("expected Start() to trigger initial keep-alive ping after initialDelay")
+	}
+}
+
+type fakePersistentDB struct {
+	mu      sync.Mutex
+	fail    bool
+	dlTotal int64
+	bytes   int64
+	daily   int64
+	recs    map[int]db.RecentFileRecord
+}
+
+func (f *fakePersistentDB) Ping(_ context.Context) error { return nil }
+func (f *fakePersistentDB) RecordRecentFile(_ context.Context, rec db.RecentFileRecord) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.recs == nil {
+		f.recs = make(map[int]db.RecentFileRecord)
+	}
+	f.recs[rec.MsgID] = rec
+	return nil
+}
+func (f *fakePersistentDB) ListRecentFiles(_ context.Context, _ int) ([]db.RecentFileRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []db.RecentFileRecord
+	for _, r := range f.recs {
+		out = append(out, r)
+	}
+	return out, nil
+}
+func (f *fakePersistentDB) DeleteRecentFile(_ context.Context, msgID int) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.recs[msgID]
+	delete(f.recs, msgID)
+	return ok, nil
+}
+func (f *fakePersistentDB) FlushUsageDeltas(_ context.Context, dlByMsg map[int]int64, bytesByMsg map[int]int64, dailyStreamed map[string]int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("transient db error")
+	}
+	for _, v := range dlByMsg {
+		f.dlTotal += v
+	}
+	for _, v := range bytesByMsg {
+		f.bytes += v
+	}
+	for _, v := range dailyStreamed {
+		f.daily += v
+	}
+	return nil
+}
+func (f *fakePersistentDB) GetStatsSummary(_ context.Context) (db.FileStatsSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return db.FileStatsSummary{TotalStreamed: f.daily}, nil
+}
+
+func TestStoreBufferedDeltaFlushAndRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	fdb := &fakePersistentDB{fail: true}
+	st := NewStore("", nil)
+	st.AttachDatabase(ctx, fdb)
+
+	st.IncrementDownload(77)
+	st.RecordBytesStreamed(77, 1048576)
+
+	// Failed flush preserves buffered counters for retry.
+	if err := st.Flush(ctx); err == nil {
+		t.Fatal("expected transient flush error")
+	}
+	fdb.mu.Lock()
+	fdb.fail = false
+	fdb.mu.Unlock()
+
+	if err := st.Flush(ctx); err != nil {
+		t.Fatalf("retry Flush failed: %v", err)
+	}
+	fdb.mu.Lock()
+	defer fdb.mu.Unlock()
+	if fdb.dlTotal != 1 || fdb.bytes != 1048576 || fdb.daily != 1048576 {
+		t.Fatalf("expected re-queued deltas flushed once, got dl=%d bytes=%d daily=%d", fdb.dlTotal, fdb.bytes, fdb.daily)
 	}
 }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,29 +22,33 @@ import (
 
 const settingsFileName = "settings.json"
 
-// RuntimeSettings represents the live, hot-reloadable configuration persisted to settings.json.
+// SettingsBackend persists serialized node settings outside local container storage (e.g. PostgreSQL).
+type SettingsBackend interface {
+	LoadSettingsPayload(ctx context.Context, nodeKey string) ([]byte, error)
+	SaveSettingsPayload(ctx context.Context, nodeKey string, payload []byte) error
+}
+
+// RuntimeSettings represents the live, hot-reloadable configuration persisted to settings.json / PostgreSQL.
 type RuntimeSettings struct {
-	BaseURL              string  `json:"base_url"`
-	LinkTTL              string  `json:"link_ttl"`
-	UserSessionRouting   string  `json:"user_session_routing"`
-	LargeFileThreshold   int64   `json:"large_file_threshold_bytes"`
-	StreamPrefetchChunks int     `json:"stream_prefetch_chunks"`
-	MaxConcurrentStreams int     `json:"max_concurrent_streams"`
-	MaxStreamsPerIP      int     `json:"max_streams_per_ip"`
-	ChunkCacheMB         int     `json:"chunk_cache_mb"`
-	UserRateLimitPerMin  int     `json:"user_rate_limit_per_min"`
-	LogDropAuthor        bool    `json:"log_drop_author"`
-	LogLevel             string  `json:"log_level"`
-	OwnerIDs             []int64 `json:"owner_ids"`
-	AllowedUsers         []int64 `json:"allowed_users"`
-	BannedUsers          []int64 `json:"banned_users"`
-	BrandName            string  `json:"brand_name"`
+	BaseURL              string   `json:"base_url"`
+	LinkTTL              string   `json:"link_ttl"`
+	StreamPrefetchChunks int      `json:"stream_prefetch_chunks"`
+	MaxConcurrentStreams int      `json:"max_concurrent_streams"`
+	MaxStreamsPerIP      int      `json:"max_streams_per_ip"`
+	ChunkCacheMB         int      `json:"chunk_cache_mb"`
+	UserRateLimitPerMin  int      `json:"user_rate_limit_per_min"`
+	LogDropAuthor        bool     `json:"log_drop_author"`
+	LogLevel             string   `json:"log_level"`
+	OwnerIDs             []int64  `json:"owner_ids"`
+	AllowedUsers         []int64  `json:"allowed_users"`
+	BannedUsers          []int64  `json:"banned_users"`
+	BrandName            string   `json:"brand_name"`
 	EnableWatchPlayer    bool     `json:"enable_watch_player"`
 	EnableBatchLinks     bool     `json:"enable_batch_links"`
 	MaintenanceMode      bool     `json:"maintenance_mode"`
-	WorkerNodes             []string `json:"worker_nodes"`
-	WorkerRoutingMode       string   `json:"worker_routing_mode"`
-	WorkerIncludeSelf       bool     `json:"worker_include_self"`
+	WorkerNodes          []string `json:"worker_nodes"`
+	WorkerRoutingMode    string   `json:"worker_routing_mode"`
+	WorkerIncludeSelf    bool     `json:"worker_include_self"`
 	KeepAliveEnabled        bool     `json:"keepalive_enabled"`
 	KeepAliveIntervalSec    int      `json:"keepalive_interval_sec"`
 	KeepAliveIncludeWorkers bool     `json:"keepalive_include_workers"`
@@ -53,8 +59,6 @@ type RuntimeSettings struct {
 type RuntimePatch struct {
 	BaseURL              *string  `json:"base_url,omitempty"`
 	LinkTTL              *string  `json:"link_ttl,omitempty"`
-	UserSessionRouting   *string  `json:"user_session_routing,omitempty"`
-	LargeFileThreshold   *int64   `json:"large_file_threshold_bytes,omitempty"`
 	StreamPrefetchChunks *int     `json:"stream_prefetch_chunks,omitempty"`
 	MaxConcurrentStreams *int     `json:"max_concurrent_streams,omitempty"`
 	MaxStreamsPerIP      *int     `json:"max_streams_per_ip,omitempty"`
@@ -87,10 +91,11 @@ type BootSummary struct {
 	BotTokenMasked      string `json:"bot_token_masked"`
 	LogChannel          string `json:"log_channel"`
 	MultiTokenCount     int    `json:"multi_token_count"`
-	UserSessionCount    int    `json:"user_session_count"`
 	TGFilePoolSize      int    `json:"tg_file_pool_size"`
 	Port                string `json:"port"`
 	BotMode             string `json:"bot_mode"`
+	NodeKey             string `json:"node_key"`
+	DatabaseMode        string `json:"database_mode"`
 	SessionDir          string `json:"session_dir"`
 	DataDir             string `json:"data_dir"`
 	SecretMode          string `json:"secret_mode"`
@@ -103,7 +108,6 @@ type persistedSettingsFile struct {
 	Version           int              `json:"version"`
 	Runtime           *RuntimeSettings `json:"runtime,omitempty"`
 	AutoSecretHex     string           `json:"auto_secret_hex,omitempty"`
-	ExtraUserSessions []string         `json:"extra_user_sessions,omitempty"`
 	AdminUser         string           `json:"admin_user,omitempty"`
 	AdminPasswordHash string           `json:"admin_password_hash,omitempty"`
 	UpdatedAt         time.Time        `json:"updated_at"`
@@ -179,22 +183,6 @@ func (c *Config) initDataDirAndPersistedState(needSecret bool) error {
 	if hasFile && persisted.Runtime != nil {
 		_ = c.applyRuntimeLocked(persisted.Runtime)
 	}
-	if hasFile && len(persisted.ExtraUserSessions) > 0 {
-		seen := make(map[string]struct{}, len(c.UserSessionStrings)+len(persisted.ExtraUserSessions))
-		for _, s := range c.UserSessionStrings {
-			seen[strings.TrimSpace(s)] = struct{}{}
-		}
-		for _, s := range persisted.ExtraUserSessions {
-			s = strings.TrimSpace(s)
-			if s == "" {
-				continue
-			}
-			if _, ok := seen[s]; !ok {
-				seen[s] = struct{}{}
-				c.UserSessionStrings = append(c.UserSessionStrings, s)
-			}
-		}
-	}
 
 	if needSecret {
 		if persisted.AutoSecretHex != "" {
@@ -263,15 +251,6 @@ func (c *Config) applyRuntimeLocked(rt *RuntimeSettings) error {
 			return fmt.Errorf("invalid link_ttl %q", rawTTL)
 		}
 		c.LinkTTL = ttl
-	}
-	routing := strings.ToLower(strings.TrimSpace(rt.UserSessionRouting))
-	if routing == "above_2gb" || routing == "all" {
-		c.UserSessionRouting = routing
-	} else if routing != "" {
-		return fmt.Errorf("invalid user_session_routing %q", rt.UserSessionRouting)
-	}
-	if rt.LargeFileThreshold >= 1024*1024 {
-		c.LargeFileThreshold = rt.LargeFileThreshold
 	}
 	if rt.StreamPrefetchChunks >= 1 && rt.StreamPrefetchChunks <= 32 {
 		c.StreamPrefetchChunks = rt.StreamPrefetchChunks
@@ -346,8 +325,6 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 	return RuntimeSettings{
 		BaseURL:              c.BaseURL,
 		LinkTTL:              ttlStr,
-		UserSessionRouting:   c.UserSessionRouting,
-		LargeFileThreshold:   c.LargeFileThreshold,
 		StreamPrefetchChunks: c.StreamPrefetchChunks,
 		MaxConcurrentStreams: c.MaxConcurrentStreams,
 		MaxStreamsPerIP:      c.MaxStreamsPerIP,
@@ -422,19 +399,6 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 			}
 			next.LinkTTL = d.String()
 		}
-	}
-	if p.UserSessionRouting != nil {
-		r := strings.ToLower(strings.TrimSpace(*p.UserSessionRouting))
-		if r != "above_2gb" && r != "all" {
-			return next, errors.New("user_session_routing must be 'above_2gb' or 'all'")
-		}
-		next.UserSessionRouting = r
-	}
-	if p.LargeFileThreshold != nil {
-		if *p.LargeFileThreshold < 10*1024*1024 || *p.LargeFileThreshold > 4*1024*1024*1024 {
-			return next, errors.New("large_file_threshold_bytes must be between 10 MiB and 4 GiB")
-		}
-		next.LargeFileThreshold = *p.LargeFileThreshold
 	}
 	if p.StreamPrefetchChunks != nil {
 		if *p.StreamPrefetchChunks < 1 || *p.StreamPrefetchChunks > 32 {
@@ -561,7 +525,7 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 		c.InitialAdminPassword = ""
 	}
 
-	if c.DataDir != "" {
+	if c.DataDir != "" || c.settingsBackend != nil {
 		if err := c.saveCurrentLocked(); err != nil {
 			return c.snapshotRuntimeLocked(), err
 		}
@@ -580,7 +544,7 @@ func (c *Config) ResetToEnvDefaults() (RuntimeSettings, error) {
 	if err := c.applyRuntimeLocked(&cp); err != nil {
 		return c.snapshotRuntimeLocked(), err
 	}
-	if c.DataDir != "" {
+	if c.DataDir != "" || c.settingsBackend != nil {
 		if err := c.saveCurrentLocked(); err != nil {
 			return c.snapshotRuntimeLocked(), err
 		}
@@ -589,10 +553,12 @@ func (c *Config) ResetToEnvDefaults() (RuntimeSettings, error) {
 }
 
 func (c *Config) saveCurrentLocked() error {
-	path := filepath.Join(c.DataDir, settingsFileName)
 	var cur persistedSettingsFile
-	if raw, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(raw, &cur)
+	if c.DataDir != "" {
+		path := filepath.Join(c.DataDir, settingsFileName)
+		if raw, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(raw, &cur)
+		}
 	}
 	rt := c.snapshotRuntimeLocked()
 	cur.Version = 1
@@ -601,21 +567,32 @@ func (c *Config) saveCurrentLocked() error {
 	if c.AdminPasswordHash != "" {
 		cur.AdminPasswordHash = c.AdminPasswordHash
 	}
+	if c.PersistedSecret && len(c.SecretKey) >= 16 {
+		cur.AutoSecretHex = hex.EncodeToString(c.SecretKey)
+	}
 	cur.UpdatedAt = time.Now().UTC()
 	return c.writePersistedLocked(&cur)
 }
 
 func (c *Config) writePersistedLocked(p *persistedSettingsFile) error {
-	if c.DataDir == "" {
-		return nil
-	}
-	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
-		return err
-	}
 	p.Version = 1
 	p.UpdatedAt = time.Now().UTC()
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
+		return err
+	}
+	if c.settingsBackend != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		dbErr := c.settingsBackend.SaveSettingsPayload(ctx, c.nodeKeyLocked(), data)
+		cancel()
+		if dbErr != nil {
+			return dbErr
+		}
+	}
+	if c.DataDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return err
 	}
 	path := filepath.Join(c.DataDir, settingsFileName)
@@ -663,22 +640,102 @@ func (c *Config) GetLinkTTL() time.Duration {
 	return c.LinkTTL
 }
 
-func (c *Config) GetUserSessionRouting() string {
+// NodeKey returns a stable per-node key used to isolate node settings inside shared PostgreSQL.
+func (c *Config) NodeKey() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.UserSessionRouting == "" {
-		return "above_2gb"
-	}
-	return c.UserSessionRouting
+	return c.nodeKeyLocked()
 }
 
-func (c *Config) GetLargeFileThreshold() int64 {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.LargeFileThreshold <= 0 {
-		return DefaultLargeFileThresholdBytes
+func (c *Config) nodeKeyLocked() string {
+	if id := strings.ToLower(strings.TrimSpace(c.NodeID)); id != "" {
+		return id
 	}
-	return c.LargeFileThreshold
+	if c.BaseURL != "" {
+		if u, err := url.Parse(c.BaseURL); err == nil && u.Host != "" {
+			return strings.ToLower(u.Host)
+		}
+	}
+	return c.effectiveBotModeLocked()
+}
+
+// AttachSettingsBackend wires a remote SettingsBackend (such as PostgreSQL) and syncs node settings.
+func (c *Config) AttachSettingsBackend(ctx context.Context, backend SettingsBackend) error {
+	if backend == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	nodeKey := c.nodeKeyLocked()
+	raw, err := backend.LoadSettingsPayload(ctx, nodeKey)
+	if err != nil {
+		return err
+	}
+	c.settingsBackend = backend
+
+	if len(raw) == 0 {
+		return c.saveCurrentLocked()
+	}
+
+	var persisted persistedSettingsFile
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		return fmt.Errorf("decode db settings for %s: %w", nodeKey, err)
+	}
+	if persisted.Runtime != nil {
+		if err := c.applyRuntimeLocked(persisted.Runtime); err != nil {
+			return err
+		}
+	}
+	if os.Getenv("SECRET_KEY") == "" && persisted.AutoSecretHex != "" {
+		if decoded, hErr := hex.DecodeString(persisted.AutoSecretHex); hErr == nil && len(decoded) >= 16 {
+			c.SecretKey = decoded
+			c.PersistedSecret = true
+			c.GeneratedSecret = false
+		}
+	}
+	if persisted.AdminUser != "" && os.Getenv("ADMIN_USER") == "" {
+		c.AdminUser = persisted.AdminUser
+	}
+	if persisted.AdminPasswordHash != "" && os.Getenv("ADMIN_PASSWORD") == "" {
+		c.AdminPasswordHash = persisted.AdminPasswordHash
+		c.AdminPassword = ""
+		c.GeneratedAdminPassword = false
+		c.InitialAdminPassword = ""
+	}
+	// Mirror synced DB settings onto local disk if available.
+	if c.DataDir != "" {
+		_ = os.MkdirAll(c.DataDir, 0o700)
+		path := filepath.Join(c.DataDir, settingsFileName)
+		tmp := path + ".tmp"
+		if data, mErr := json.MarshalIndent(&persisted, "", "  "); mErr == nil {
+			if wErr := os.WriteFile(tmp, data, 0o600); wErr == nil {
+				_ = os.Rename(tmp, path)
+			}
+		}
+	}
+	return nil
+}
+
+// MergeBannedUsers incorporates banned IDs loaded from persistent database storage.
+func (c *Config) MergeBannedUsers(ids []int64) {
+	if len(ids) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.BannedUsers == nil {
+		c.BannedUsers = make(map[int64]struct{}, len(ids))
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, owner := c.OwnerIDs[id]; owner {
+			continue
+		}
+		c.BannedUsers[id] = struct{}{}
+	}
 }
 
 func (c *Config) GetStreamPrefetchChunks() int {
@@ -811,50 +868,6 @@ func (c *Config) GetKeepAliveTargets() []string {
 	return out
 }
 
-// AddPersistedUserSession stores an extra OTP-generated USER_SESSION_STRING in settings.json
-// and appends it to UserSessionStrings safely.
-func (c *Config) AddPersistedUserSession(sess string) error {
-	sess = strings.TrimSpace(sess)
-	if sess == "" {
-		return errors.New("empty user session")
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for _, cur := range c.UserSessionStrings {
-		if strings.TrimSpace(cur) == sess {
-			return nil
-		}
-	}
-	c.UserSessionStrings = append(c.UserSessionStrings, sess)
-
-	if c.DataDir == "" {
-		return nil
-	}
-	path := filepath.Join(c.DataDir, settingsFileName)
-	var cur persistedSettingsFile
-	if raw, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(raw, &cur)
-	}
-	for _, existing := range cur.ExtraUserSessions {
-		if strings.TrimSpace(existing) == sess {
-			return nil
-		}
-	}
-	cur.ExtraUserSessions = append(cur.ExtraUserSessions, sess)
-	if cur.Runtime == nil {
-		rt := c.snapshotRuntimeLocked()
-		cur.Runtime = &rt
-	}
-	if cur.AdminUser == "" {
-		cur.AdminUser = c.AdminUser
-	}
-	if c.AdminPasswordHash != "" && cur.AdminPasswordHash == "" {
-		cur.AdminPasswordHash = c.AdminPasswordHash
-	}
-	return c.writePersistedLocked(&cur)
-}
-
 func (c *Config) IsOwner(userID int64) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -908,6 +921,9 @@ func (c *Config) BanUser(userID int64, ban bool) error {
 	} else {
 		delete(c.BannedUsers, userID)
 	}
+	if c.DataDir == "" && c.settingsBackend == nil {
+		return nil
+	}
 	return c.saveCurrentLocked()
 }
 
@@ -918,17 +934,28 @@ func (c *Config) GetBootSummary() BootSummary {
 
 	secretMode := "env (SECRET_KEY)"
 	if c.PersistedSecret {
-		secretMode = "persisted in settings.json"
+		secretMode = "persisted in settings"
 	} else if c.GeneratedSecret {
 		secretMode = "ephemeral"
 	}
 
 	pwSrc := "env (ADMIN_PASSWORD)"
 	if c.AdminPasswordHash != "" {
-		pwSrc = "persisted hash in settings.json"
+		pwSrc = "persisted hash"
 		if c.GeneratedAdminPassword {
-			pwSrc = "auto-generated in settings.json"
+			pwSrc = "auto-generated"
 		}
+	}
+
+	dbMode := "Local JSON"
+	if c.settingsBackend != nil {
+		dbMode = "PostgreSQL"
+		if strings.Contains(strings.ToLower(c.DatabaseURL), "sslmode=require") ||
+			strings.Contains(strings.ToLower(c.DatabaseURL), "sslmode=verify") {
+			dbMode = "PostgreSQL (SSL)"
+		}
+	} else if c.DatabaseURL != "" {
+		dbMode = "PostgreSQL (disconnected)"
 	}
 
 	return BootSummary{
@@ -937,10 +964,11 @@ func (c *Config) GetBootSummary() BootSummary {
 		BotTokenMasked:      maskMiddle(c.BotToken),
 		LogChannel:          c.LogChannel,
 		MultiTokenCount:     len(c.MultiTokens),
-		UserSessionCount:    len(c.UserSessionStrings),
 		TGFilePoolSize:      c.TGFilePoolSize,
 		Port:                c.Port,
 		BotMode:             c.effectiveBotModeLocked(),
+		NodeKey:             c.nodeKeyLocked(),
+		DatabaseMode:        dbMode,
 		SessionDir:          c.SessionDir,
 		DataDir:             c.DataDir,
 		SecretMode:          secretMode,
@@ -956,8 +984,6 @@ func (c *Config) RenderEnvExport() string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "BASE_URL=%s\n", rt.BaseURL)
 	fmt.Fprintf(&sb, "LINK_TTL=%s\n", rt.LinkTTL)
-	fmt.Fprintf(&sb, "USER_SESSION_ROUTING=%s\n", rt.UserSessionRouting)
-	fmt.Fprintf(&sb, "LARGE_FILE_THRESHOLD_BYTES=%d\n", rt.LargeFileThreshold)
 	fmt.Fprintf(&sb, "STREAM_PREFETCH_CHUNKS=%d\n", rt.StreamPrefetchChunks)
 	fmt.Fprintf(&sb, "MAX_CONCURRENT_STREAMS=%d\n", rt.MaxConcurrentStreams)
 	fmt.Fprintf(&sb, "MAX_STREAMS_PER_IP=%d\n", rt.MaxStreamsPerIP)

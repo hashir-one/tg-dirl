@@ -94,24 +94,16 @@ func (s *Server) handleMetalink(w http.ResponseWriter, r *http.Request) {
 
 	baseURL := s.requestBaseURL(r)
 	escapedName := url.PathEscape(meta.FileName)
-	threshold := s.cfg.GetLargeFileThreshold()
-	needLarge := meta.Size > threshold
 
 	var mirrorURLs []string
 	if s.nodes != nil && !s.cfg.IsWorkerMode() {
-		for _, mBase := range s.nodes.HealthyMirrors(meta.Size, threshold) {
+		for _, mBase := range s.nodes.HealthyMirrors() {
 			mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s", mBase, token, escapedName))
 		}
 	}
 
-	// Include this node directly (?local=1) if it is capable of serving this file size.
-	if !needLarge || s.supportsLarge() {
-		mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s?local=1", baseURL, token, escapedName))
-	}
-	if len(mirrorURLs) == 0 {
-		http.Error(w, "No healthy server capable of serving this file size.", http.StatusServiceUnavailable)
-		return
-	}
+	// Include this node directly (?local=1).
+	mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s?local=1", baseURL, token, escapedName))
 
 	safeName := tgcrypto.SanitizeFilename(meta.FileName)
 	var out []byte

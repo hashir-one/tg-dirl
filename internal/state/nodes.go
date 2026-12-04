@@ -22,7 +22,6 @@ type RemoteNodeStatus struct {
 	Healthy       bool      `json:"healthy"`
 	Ready         bool      `json:"ready"`
 	Mode          string    `json:"mode"`
-	SupportsLarge bool      `json:"supports_large"`
 	ActiveStreams int64     `json:"active_streams"`
 	LatencyMS     int64     `json:"latency_ms"`
 	LastChecked   time.Time `json:"last_checked,omitempty"`
@@ -173,12 +172,10 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 		Status        string `json:"status"`
 		Ready         *bool  `json:"ready"`
 		Mode          string `json:"mode"`
-		SupportsLarge bool   `json:"supports_large"`
 		ActiveStreams int64  `json:"active_streams"`
 	}
 	if jErr := json.Unmarshal(body, &payload); jErr == nil {
 		st.Mode = payload.Mode
-		st.SupportsLarge = payload.SupportsLarge
 		st.ActiveStreams = payload.ActiveStreams
 		if payload.Ready != nil {
 			st.Ready = *payload.Ready
@@ -211,13 +208,12 @@ func (np *NodePool) Statuses() []RemoteNodeStatus {
 	return out
 }
 
-// HealthyMirrors returns healthy remote worker URLs eligible for fileSize, ordered least-loaded first.
-func (np *NodePool) HealthyMirrors(fileSize, largeThreshold int64) []string {
+// HealthyMirrors returns healthy remote worker URLs ordered least-loaded first.
+func (np *NodePool) HealthyMirrors() []string {
 	if np == nil {
 		return nil
 	}
-	needLarge := largeThreshold > 0 && fileSize > largeThreshold
-	eligible := np.eligibleSorted(needLarge)
+	eligible := np.eligibleSorted()
 	out := make([]string, len(eligible))
 	for i := range eligible {
 		out[i] = eligible[i].URL
@@ -225,15 +221,14 @@ func (np *NodePool) HealthyMirrors(fileSize, largeThreshold int64) []string {
 	return out
 }
 
-// PickRedirectTarget selects the least-loaded eligible remote worker URL for fileSize.
+// PickRedirectTarget selects the least-loaded healthy remote worker URL.
 // When includeSelf is true and selfActive <= the best remote node's ActiveStreams, it returns ("", false)
 // so the caller serves locally.
-func (np *NodePool) PickRedirectTarget(fileSize, largeThreshold int64, includeSelf bool, selfActive int64) (string, bool) {
+func (np *NodePool) PickRedirectTarget(includeSelf bool, selfActive int64) (string, bool) {
 	if np == nil {
 		return "", false
 	}
-	needLarge := largeThreshold > 0 && fileSize > largeThreshold
-	eligible := np.eligibleSorted(needLarge)
+	eligible := np.eligibleSorted()
 	if len(eligible) == 0 {
 		return "", false
 	}
@@ -261,14 +256,13 @@ func (np *NodePool) PickRedirectTarget(fileSize, largeThreshold int64, includeSe
 }
 
 // PickSplitTarget distributes individual HTTP Range segment requests across all
-// healthy eligible workers (and self when includeSelf is true) in strict round-robin
+// healthy remote workers (and self when includeSelf is true) in strict round-robin
 // order so bursty multi-thread downloaders (FDM/IDM) split evenly across nodes.
-func (np *NodePool) PickSplitTarget(fileSize, largeThreshold int64, includeSelf bool) (string, bool) {
+func (np *NodePool) PickSplitTarget(includeSelf bool) (string, bool) {
 	if np == nil {
 		return "", false
 	}
-	needLarge := largeThreshold > 0 && fileSize > largeThreshold
-	eligible := np.eligibleSorted(needLarge)
+	eligible := np.eligibleSorted()
 	if len(eligible) == 0 {
 		return "", false
 	}
@@ -283,15 +277,12 @@ func (np *NodePool) PickSplitTarget(fileSize, largeThreshold int64, includeSelf 
 	return eligible[idx].URL, true
 }
 
-func (np *NodePool) eligibleSorted(needLarge bool) []RemoteNodeStatus {
+func (np *NodePool) eligibleSorted() []RemoteNodeStatus {
 	np.mu.RLock()
 	out := make([]RemoteNodeStatus, 0, len(np.order))
 	for _, u := range np.order {
 		st, ok := np.statuses[u]
 		if !ok || !st.Healthy {
-			continue
-		}
-		if needLarge && !st.SupportsLarge {
 			continue
 		}
 		out = append(out, st)

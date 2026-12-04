@@ -326,7 +326,7 @@
           <div class="card">
             <div class="kpi-label">Workers Ready</div>
             <div class="kpi-val" id="kpiWorkers">0 / 0</div>
-            <div class="kpi-sub" id="kpiWorkersSub">Bot / User (&gt;2GB)</div>
+            <div class="kpi-sub" id="kpiWorkersSub">Bots (0-4 GB)</div>
           </div>
           <div class="card">
             <div class="kpi-label">Uptime &amp; Cache</div>
@@ -378,20 +378,9 @@
             </div>
             <div class="form-grid">
               <div class="field">
-                <label for="sRouting">User Session Routing</label>
-                <select id="sRouting">
-                  <option value="above_2gb">above_2gb (Bot &lt;=2GB, User &gt;2GB)</option>
-                  <option value="all">all (Use Bot + User pools for all files)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="sThresholdMiB">Large File Threshold (MiB)</label>
-                <input id="sThresholdMiB" class="input" type="number" min="10" max="4096" required>
-                <div class="hint">Files larger than this route strictly to USER_SESSION workers (default 2000 MiB).</div>
-              </div>
-              <div class="field">
                 <label for="sPrefetch">Stream Prefetch Chunks (1 MiB each)</label>
                 <input id="sPrefetch" class="input" type="number" min="1" max="32" required>
+                <div class="hint">Recommended: 2 with MULTI_TOKENS (or 3 with 1 bot) for max speed without FLOOD_WAIT.</div>
               </div>
               <div class="field">
                 <label for="sMaxStreams">Max Concurrent Streams</label>
@@ -544,31 +533,6 @@
           </div>
 
           <div class="card" style="margin-bottom:14px;">
-            <div class="card-title"><span>Built-In Keep-Alive Pinger (UptimeRobot Replacement)</span></div>
-            <div class="form-grid">
-              <div class="field">
-                <label class="toggle-row" style="margin-bottom:10px;">
-                  <span>Enable Automatic Keep-Alive Pinger</span>
-                  <input id="sKeepAliveEnabled" type="checkbox">
-                </label>
-                <label class="toggle-row">
-                  <span>Auto-ping all configured WORKER_NODES</span>
-                  <input id="sKeepAliveWorkers" type="checkbox">
-                </label>
-              </div>
-              <div class="field">
-                <label for="sKeepAliveInterval">Ping Interval (seconds)</label>
-                <input id="sKeepAliveInterval" class="input" type="number" min="30" max="3600" required>
-                <div class="hint">Default 240s (4m) sends an external GET / request so Koyeb/Render free instances stay awake.</div>
-              </div>
-              <div class="field">
-                <label for="sKeepAliveURLs">Extra Keep-Alive URLs (optional, comma/newline separated)</label>
-                <textarea id="sKeepAliveURLs" class="input mono" rows="2" placeholder="https://extra-worker.koyeb.app"></textarea>
-              </div>
-            </div>
-          </div>
-
-          <div class="card" style="margin-bottom:14px;">
             <div class="card-title"><span>Admin Login Credentials</span></div>
             <div class="form-grid">
               <div class="field">
@@ -618,7 +582,7 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>&gt;2GB</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
+                <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
               </thead>
               <tbody id="remoteWorkersTable"></tbody>
             </table>
@@ -637,69 +601,6 @@
               </thead>
               <tbody id="keepAliveTable"></tbody>
             </table>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>Sign In Telegram User Session via OTP (&gt;2 GB Worker Upgrade)</span>
-          </div>
-          <p style="font-size:0.84rem;color:var(--muted);margin-top:0;">
-            Generate a fresh <code>USER_SESSION_STRING</code> right here without SSH/CLI and attach it live for &gt;2 GB streaming.
-            Make sure the phone account is already a member/admin of your <code>LOG_CHANNEL</code>. Never share one session string across two running servers simultaneously.
-          </p>
-          <div id="otpStep1" class="form-grid" style="align-items:end;">
-            <div class="field" style="margin-bottom:0;">
-              <label for="otpPhone">Phone Number (with country code)</label>
-              <input id="otpPhone" class="input mono" type="text" placeholder="+919876543210">
-            </div>
-            <div class="field" style="margin-bottom:0;">
-              <label class="toggle-row">
-                <span>Attach live &amp; save to settings.json</span>
-                <input id="otpAttach" type="checkbox" checked>
-              </label>
-            </div>
-            <div>
-              <button type="button" class="btn btn-primary" id="otpSendBtn">Send OTP Code</button>
-            </div>
-          </div>
-
-          <div id="otpStep2" class="hidden" style="margin-top:12px;">
-            <div id="otpDeliveryHint" class="hint" style="margin-bottom:8px;color:var(--primary);font-weight:600;"></div>
-            <div class="form-grid" style="align-items:end;">
-              <div class="field" style="margin-bottom:0;">
-                <label for="otpCode">Telegram Verification Code</label>
-                <input id="otpCode" class="input mono" type="text" placeholder="12345">
-              </div>
-              <div style="display:flex;gap:8px;">
-                <button type="button" class="btn btn-primary" id="otpVerifyCodeBtn">Verify Code</button>
-                <button type="button" class="btn" id="otpResetBtn">Cancel</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="otpStep3" class="hidden" style="margin-top:12px;">
-            <div class="form-grid" style="align-items:end;">
-              <div class="field" style="margin-bottom:0;">
-                <label for="otpPass">2FA Cloud Password</label>
-                <input id="otpPass" class="input" type="password" placeholder="Telegram 2FA password">
-              </div>
-              <div style="display:flex;gap:8px;">
-                <button type="button" class="btn btn-primary" id="otpVerifyPassBtn">Submit 2FA</button>
-                <button type="button" class="btn" id="otpReset2Btn">Cancel</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="otpErr" class="err-msg"></div>
-
-          <div id="otpResult" class="hidden" style="margin-top:12px;">
-            <div id="otpStatusBanner" style="margin-bottom:8px;font-weight:600;"></div>
-            <label style="font-size:0.8rem;color:var(--muted);display:block;margin-bottom:4px;">USER_SESSION_STRING (copy into Koyeb Env Vars if deploying without persistent disk):</label>
-            <textarea id="otpSessionOut" class="input mono" rows="3" readonly></textarea>
-            <div style="margin-top:8px;">
-              <button type="button" class="btn btn-sm" id="copyOtpSessionBtn">Copy Session String</button>
-            </div>
           </div>
         </div>
       </section>
@@ -932,10 +833,9 @@
           document.getElementById('kpiReqs').textContent = `${d.stats.total_requests} requests`;
 
           const workers = d.workers || [];
-          const botHealthy = workers.filter((w) => w.kind === 'bot' && w.healthy).length;
-          const usrHealthy = workers.filter((w) => w.kind === 'user' && w.healthy).length;
-          document.getElementById('kpiWorkers').textContent = `${botHealthy + usrHealthy} / ${workers.length}`;
-          document.getElementById('kpiWorkersSub').textContent = `${botHealthy} Bot | ${usrHealthy} User (>2GB)`;
+          const botHealthy = workers.filter((w) => w.healthy).length;
+          document.getElementById('kpiWorkers').textContent = `${botHealthy} / ${workers.length}`;
+          document.getElementById('kpiWorkersSub').textContent = `${botHealthy} Bot Worker(s) (0-4 GB)`;
 
           document.getElementById('kpiUptime').textContent = fmtDuration(d.uptime_sec);
           document.getElementById('kpiCache').textContent = `${d.cache.entries}/${d.cache.capacity_mb} MB | ${d.cache.hits} hits`;
@@ -943,6 +843,7 @@
           renderChart(d.bandwidth_series || []);
 
           // Memory & Go runtime table
+          const dbText = d.database ? `${d.database.mode || 'Local JSON'}${d.database.configured ? (d.database.connected ? ' (Online)' : ' (Offline)') : ''}` : 'Local JSON';
           const memBody = document.getElementById('runtimeMemTable');
           memBody.innerHTML = '';
           [
@@ -951,6 +852,7 @@
             ['Goroutines', d.runtime.goroutines],
             ['CPU / GOMAXPROCS', `${d.runtime.num_cpu} / ${d.runtime.gomaxprocs}`],
             ['Cache Hits / Miss', `${d.cache.hits} / ${d.cache.misses}`],
+            ['State Store', dbText],
           ].forEach(([k, v]) => {
             const tr = document.createElement('tr');
             tr.appendChild(el('td', k));
@@ -983,8 +885,8 @@
           wBody.innerHTML = '';
           workers.forEach((w) => {
             const tr = document.createElement('tr');
-            tr.appendChild(el('td', w.id + (w.premium ? ' [Premium]' : ''), 'mono'));
-            tr.appendChild(el('td', w.kind === 'user' ? 'User (>2GB)' : 'Bot (<=2GB)'));
+            tr.appendChild(el('td', w.id, 'mono'));
+            tr.appendChild(el('td', 'Bot (0-4GB)'));
             const stTd = document.createElement('td');
             const stBadge = el('span', w.healthy ? 'Connected' : 'Down', 'badge ' + (w.healthy ? 'badge-ok' : 'badge-err'));
             stTd.appendChild(stBadge);
@@ -1022,7 +924,7 @@
         if (!nodes.length) {
           const tr = document.createElement('tr');
           const td = el('td', 'No remote worker nodes configured. Add WORKER_NODES under Settings.');
-          td.colSpan = 8;
+          td.colSpan = 7;
           td.style.color = 'var(--muted)';
           tr.appendChild(td);
           rBody.appendChild(tr);
@@ -1035,7 +937,6 @@
           stTd.appendChild(el('span', n.healthy ? 'Online' : (n.error || 'Offline'), 'badge ' + (n.healthy ? 'badge-ok' : 'badge-err')));
           tr.appendChild(stTd);
           tr.appendChild(el('td', n.mode || '-'));
-          tr.appendChild(el('td', n.supports_large ? 'Yes' : 'No'));
           tr.appendChild(el('td', n.active_streams || 0));
           tr.appendChild(el('td', n.latency_ms ? `${n.latency_ms} ms` : '-', 'mono'));
           tr.appendChild(el('td', n.last_checked ? new Date(n.last_checked).toLocaleTimeString() : '-'));
@@ -1098,8 +999,6 @@
         try {
           const d = await api('/admin/api/settings');
           const rt = d.runtime;
-          document.getElementById('sRouting').value = rt.user_session_routing;
-          document.getElementById('sThresholdMiB').value = Math.round(rt.large_file_threshold_bytes / (1024 * 1024));
           document.getElementById('sPrefetch').value = rt.stream_prefetch_chunks;
           document.getElementById('sMaxStreams').value = rt.max_concurrent_streams;
           document.getElementById('sMaxIP').value = rt.max_streams_per_ip;
@@ -1134,10 +1033,11 @@
             ['API ID / Hash', `${b.api_id} (${b.api_hash_masked})`],
             ['Bot Token', b.bot_token_masked],
             ['LOG_CHANNEL', b.log_channel],
-            ['Multi Bot Tokens / User Sessions', `${b.multi_token_count} extra bots / ${b.user_session_count} user sessions`],
+            ['Extra Bot Tokens (MULTI_TOKENS)', `${b.multi_token_count} extra bot(s) (${1 + b.multi_token_count} total)`],
             ['TG_FILE_POOL_SIZE', b.tg_file_pool_size],
             ['HTTP Listen Port', b.port],
-            ['Bot Mode', b.bot_mode || 'full'],
+            ['Bot Mode / Node Key', `${b.bot_mode || 'full'} (${b.node_key || '-'})`],
+            ['Database Backend', b.database_mode || 'Local JSON'],
             ['SESSION_DIR', b.session_dir || '(in-memory / ephemeral)'],
             ['DATA_DIR', b.data_dir],
             ['SECRET_KEY Mode', `${b.secret_mode} (${b.secret_fingerprint})`],
@@ -1156,8 +1056,6 @@
       document.getElementById('settingsForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         const patch = {
-          user_session_routing: document.getElementById('sRouting').value,
-          large_file_threshold_bytes: Number(document.getElementById('sThresholdMiB').value) * 1024 * 1024,
           stream_prefetch_chunks: Number(document.getElementById('sPrefetch').value),
           max_concurrent_streams: Number(document.getElementById('sMaxStreams').value),
           max_streams_per_ip: Number(document.getElementById('sMaxIP').value),
@@ -1262,105 +1160,6 @@
         } catch (err) {
           showToast(err.message);
         }
-      });
-
-      // Web OTP USER_SESSION_STRING login flow
-      let activeLoginID = '';
-      function resetOtpUI() {
-        activeLoginID = '';
-        document.getElementById('otpErr').textContent = '';
-        document.getElementById('otpStep2').classList.add('hidden');
-        document.getElementById('otpStep3').classList.add('hidden');
-        document.getElementById('otpCode').value = '';
-        document.getElementById('otpPass').value = '';
-      }
-      document.getElementById('otpResetBtn').addEventListener('click', resetOtpUI);
-      document.getElementById('otpReset2Btn').addEventListener('click', resetOtpUI);
-
-      function handleOtpDone(res) {
-        document.getElementById('otpStep2').classList.add('hidden');
-        document.getElementById('otpStep3').classList.add('hidden');
-        document.getElementById('otpResult').classList.remove('hidden');
-        document.getElementById('otpSessionOut').value = res.session_string || '';
-        const who = `${res.name || 'User'} (ID: ${res.user_id}${res.premium ? ', Premium' : ''})`;
-        const banner = document.getElementById('otpStatusBanner');
-        if (res.attached) {
-          banner.style.color = 'var(--ok)';
-          banner.textContent = `Connected ${who} live as ${res.worker ? res.worker.id : 'user worker'} (>2 GB ready)!`;
-        } else if (res.attach_error) {
-          banner.style.color = 'var(--warn)';
-          banner.textContent = `Signed in as ${who}, but live attach failed: ${res.attach_error} (Join LOG_CHANNEL first, or copy USER_SESSION_STRING below.)`;
-        } else {
-          banner.style.color = 'var(--primary)';
-          banner.textContent = `Signed in as ${who}. Copy USER_SESSION_STRING below.`;
-        }
-        loadOverview();
-        loadSettings();
-      }
-
-      document.getElementById('otpSendBtn').addEventListener('click', async () => {
-        resetOtpUI();
-        document.getElementById('otpResult').classList.add('hidden');
-        const phone = document.getElementById('otpPhone').value.trim();
-        if (!phone) {
-          document.getElementById('otpErr').textContent = 'Enter a phone number including country code (e.g. +91...).';
-          return;
-        }
-        try {
-          showToast('Sending OTP via Telegram...');
-          const res = await api('/admin/api/session-login/start', {
-            method: 'POST',
-            body: JSON.stringify({ phone }),
-          });
-          activeLoginID = res.login_id;
-          document.getElementById('otpDeliveryHint').textContent = `Code requested (${res.delivery || 'Telegram app / SMS'}).`;
-          document.getElementById('otpStep2').classList.remove('hidden');
-        } catch (err) {
-          document.getElementById('otpErr').textContent = err.message;
-        }
-      });
-
-      document.getElementById('otpVerifyCodeBtn').addEventListener('click', async () => {
-        document.getElementById('otpErr').textContent = '';
-        const code = document.getElementById('otpCode').value.trim();
-        const attach = document.getElementById('otpAttach').checked;
-        try {
-          const res = await api('/admin/api/session-login/verify', {
-            method: 'POST',
-            body: JSON.stringify({ login_id: activeLoginID, code, attach }),
-          });
-          if (res.status === 'need_password') {
-            document.getElementById('otpStep2').classList.add('hidden');
-            document.getElementById('otpStep3').classList.remove('hidden');
-            return;
-          }
-          if (res.status === 'done') {
-            handleOtpDone(res);
-          }
-        } catch (err) {
-          document.getElementById('otpErr').textContent = err.message;
-        }
-      });
-
-      document.getElementById('otpVerifyPassBtn').addEventListener('click', async () => {
-        document.getElementById('otpErr').textContent = '';
-        const password = document.getElementById('otpPass').value;
-        const attach = document.getElementById('otpAttach').checked;
-        try {
-          const res = await api('/admin/api/session-login/verify', {
-            method: 'POST',
-            body: JSON.stringify({ login_id: activeLoginID, password, attach }),
-          });
-          if (res.status === 'done') {
-            handleOtpDone(res);
-          }
-        } catch (err) {
-          document.getElementById('otpErr').textContent = err.message;
-        }
-      });
-
-      document.getElementById('copyOtpSessionBtn').addEventListener('click', () => {
-        navigator.clipboard.writeText(document.getElementById('otpSessionOut').value).then(() => showToast('USER_SESSION_STRING copied'));
       });
 
       async function loadFiles() {

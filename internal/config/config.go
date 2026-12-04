@@ -14,12 +14,6 @@ import (
 	"go.uber.org/zap"
 )
 
-const (
-	// DefaultLargeFileThresholdBytes routes files strictly above 2000 MiB (2,097,152,000 bytes)
-	// through MTProto user-session workers, avoiding Telegram's 2 GB bot file download ceiling.
-	DefaultLargeFileThresholdBytes int64 = 2000 * 1024 * 1024
-)
-
 // Config holds all runtime settings for the tg-dirl bot and streaming server.
 // Exported struct fields preserve compatibility with direct struct-literal tests;
 // production callers should read mutable settings via the thread-safe Get*/Is* accessors.
@@ -32,10 +26,11 @@ type Config struct {
 	APIHash         string
 	BotToken        string
 	MultiTokens     []string
-	UserSessionStrings []string
 	LogChannel      string
 	Port            string
 	BotMode         string // "full" (default) or "worker"
+	NodeID          string
+	DatabaseURL     string
 	SessionDir      string
 	DataDir         string
 	TGFilePoolSize  int
@@ -43,16 +38,14 @@ type Config struct {
 	GeneratedSecret bool
 	PersistedSecret bool
 
-	// Admin credentials (optional env override; defaults/persisted hash in settings.json)
+	// Admin credentials (optional env override; defaults/persisted hash in settings.json / DB)
 	AdminUser              string
 	AdminPassword          string
 	AdminPasswordHash      string
 	GeneratedAdminPassword bool
 	InitialAdminPassword   string
 
-	// Hot-editable runtime settings (persisted to <DataDir>/settings.json)
-	UserSessionRouting         string // "above_2gb" (default) or "all"
-	LargeFileThreshold         int64
+	// Hot-editable runtime settings (persisted to <DataDir>/settings.json and/or PostgreSQL)
 	LogDropAuthor              bool
 	OwnerIDs                   map[int64]struct{}
 	AllowedUsers               map[int64]struct{}
@@ -80,8 +73,9 @@ type Config struct {
 	KeepAliveIncludeWorkers    bool
 	KeepAliveURLs              []string
 
-	// Baseline snapshot captured from env/.env before settings.json overlay
-	envDefaults *RuntimeSettings
+	// Baseline snapshot captured from env/.env before persisted settings overlay
+	envDefaults     *RuntimeSettings
+	settingsBackend SettingsBackend
 }
 
 // LoadDotEnv loads key=value pairs from path if it exists without overwriting
@@ -131,12 +125,12 @@ func Load(envFile string) (*Config, error) {
 		EnvFilePath:                envFile,
 		APIHash:                    strings.TrimSpace(os.Getenv("API_HASH")),
 		BotToken:                   strings.TrimSpace(os.Getenv("BOT_TOKEN")),
-		UserSessionRouting:         strings.ToLower(getEnvDefault("USER_SESSION_ROUTING", "above_2gb")),
-		LargeFileThreshold:         getEnvInt64("LARGE_FILE_THRESHOLD_BYTES", DefaultLargeFileThresholdBytes),
 		LogChannel:                 strings.TrimSpace(os.Getenv("LOG_CHANNEL")),
 		LogDropAuthor:              getEnvBool("LOG_DROP_AUTHOR", false),
 		Port:                       strings.TrimSpace(getEnvDefault("PORT", "8080")),
 		BotMode:                    strings.ToLower(getEnvDefault("BOT_MODE", "full")),
+		NodeID:                     strings.TrimSpace(os.Getenv("NODE_ID")),
+		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		SessionDir:                 strings.TrimSpace(os.Getenv("SESSION_DIR")),
 		DataDir:                    strings.TrimSpace(os.Getenv("DATA_DIR")),
 		AdminUser:                  getEnvDefault("ADMIN_USER", "admin"),
@@ -171,7 +165,6 @@ func Load(envFile string) (*Config, error) {
 	}
 
 	cfg.MultiTokens = collectMultiTokens(cfg.BotToken)
-	cfg.UserSessionStrings = collectUserSessions()
 
 	owners, err := parseIDSet(os.Getenv("OWNER_IDS"))
 	if err != nil {
@@ -219,9 +212,6 @@ func Load(envFile string) (*Config, error) {
 	}
 	if cfg.WorkerRoutingMode != "mirror" && cfg.WorkerRoutingMode != "redirect" && cfg.WorkerRoutingMode != "split" && cfg.WorkerRoutingMode != "off" {
 		return nil, fmt.Errorf("invalid WORKER_ROUTING_MODE %q (expected mirror, redirect, split, or off)", cfg.WorkerRoutingMode)
-	}
-	if cfg.UserSessionRouting != "above_2gb" && cfg.UserSessionRouting != "all" {
-		return nil, fmt.Errorf("invalid USER_SESSION_ROUTING %q (expected above_2gb or all)", cfg.UserSessionRouting)
 	}
 	if cfg.TGFilePoolSize < 1 {
 		cfg.TGFilePoolSize = 1
@@ -315,33 +305,6 @@ func collectMultiTokens(primary string) []string {
 	}
 	for i := 1; i <= 100; i++ {
 		if v := os.Getenv("MULTI_TOKEN_" + strconv.Itoa(i)); v != "" {
-			add(v)
-		}
-	}
-	return out
-}
-
-func collectUserSessions() []string {
-	seen := map[string]struct{}{}
-	var out []string
-	add := func(s string) {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return
-		}
-		if _, dup := seen[s]; dup {
-			return
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
-	}
-
-	add(os.Getenv("USER_SESSION_STRING"))
-	for _, part := range splitList(os.Getenv("USER_SESSION_STRINGS")) {
-		add(part)
-	}
-	for i := 1; i <= 50; i++ {
-		if v := os.Getenv("USER_SESSION_" + strconv.Itoa(i)); v != "" {
 			add(v)
 		}
 	}

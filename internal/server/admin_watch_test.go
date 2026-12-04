@@ -27,31 +27,23 @@ type fakeAdminPool struct {
 func (f *fakeAdminPool) Snapshots() []tginternal.WorkerSnapshot {
 	return []tginternal.WorkerSnapshot{
 		{ID: "bot-primary", Kind: "bot", Healthy: true, ActiveStreams: 1},
-		{ID: "user-1", Kind: "user", Healthy: true, Premium: false, CooldownSec: 12},
+		{ID: "bot-1", Kind: "bot", Healthy: true, CooldownSec: 12},
 	}
 }
 
 func (f *fakeAdminPool) PingWorkers(_ context.Context) []tginternal.WorkerPing {
 	return []tginternal.WorkerPing{
 		{ID: "bot-primary", Kind: "bot", OK: true, LatencyMS: 22},
-		{ID: "user-1", Kind: "user", OK: true, LatencyMS: 31},
+		{ID: "bot-1", Kind: "bot", OK: true, LatencyMS: 31},
 	}
 }
 
 func (f *fakeAdminPool) ClearWorkerCooldown(id string) bool {
-	if id == "user-1" {
+	if id == "bot-1" {
 		f.cleared = id
 		return true
 	}
 	return false
-}
-
-func (f *fakeAdminPool) HasUserWorkers() bool {
-	return true
-}
-
-func (f *fakeAdminPool) AddLiveUserSession(_ context.Context, _ string) (*tginternal.WorkerSnapshot, error) {
-	return &tginternal.WorkerSnapshot{ID: "user-2", Kind: "user", Healthy: true}, nil
 }
 
 func TestWatchPlayerPageAndEscaping(t *testing.T) {
@@ -61,7 +53,6 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 		BaseURL:              "https://example.test",
 		BrandName:            "TestStream",
 		EnableWatchPlayer:    true,
-		LargeFileThreshold:   config.DefaultLargeFileThresholdBytes,
 		MaxConcurrentStreams: 10,
 		MaxStreamsPerIP:      10,
 	}
@@ -209,9 +200,9 @@ func TestAdminDashboardAuthSettingsWorkersAndLogs(t *testing.T) {
 	}
 
 	// Clear worker cooldown.
-	cdResp := doAuthed(http.MethodPost, "/admin/api/workers/user-1/clear-cooldown", nil)
+	cdResp := doAuthed(http.MethodPost, "/admin/api/workers/bot-1/clear-cooldown", nil)
 	_ = cdResp.Body.Close()
-	if cdResp.StatusCode != http.StatusOK || ap.cleared != "user-1" {
+	if cdResp.StatusCode != http.StatusOK || ap.cleared != "bot-1" {
 		t.Fatalf("clear cooldown failed: status=%d cleared=%q", cdResp.StatusCode, ap.cleared)
 	}
 
@@ -237,23 +228,21 @@ func TestAdminDashboardAuthSettingsWorkersAndLogs(t *testing.T) {
 	}
 }
 
-func TestDistributedWorkerRedirectAndSupportsLarge(t *testing.T) {
-	// Fake remote Koyeb worker /healthz server (bot-only: supports_large=false).
+func TestDistributedWorkerRedirectAndLocalBypass(t *testing.T) {
 	remoteTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","supports_large":false,"active_streams":0}`))
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","active_streams":0}`))
 			return
 		}
 		http.NotFound(w, r)
 	}))
 	defer remoteTS.Close()
 
-	payload := []byte("small-payload")
+	payload := []byte("0123456789abcdef")
 	cfg := &config.Config{
 		Port:                 "0",
 		BaseURL:              "https://main.example",
-		LargeFileThreshold:   1024,
 		MaxConcurrentStreams: 10,
 		MaxStreamsPerIP:      10,
 		WorkerRoutingMode:    "redirect",
@@ -263,16 +252,16 @@ func TestDistributedWorkerRedirectAndSupportsLarge(t *testing.T) {
 	nodes := state.NewNodePool(cfg.GetBaseURL, cfg.GetWorkerNodes())
 	nodes.ProbeAll(context.Background())
 
-	smallMeta := &tginternal.FileMeta{
+	fileMeta := &tginternal.FileMeta{
 		MsgID:    11,
-		FileName: "small.mp4",
-		Size:     int64(len(payload)),
-		MimeType: "video/mp4",
+		FileName: "movie-4gb.mkv",
+		Size:     3500 * 1024 * 1024,
+		MimeType: "video/x-matroska",
 		ModTime:  time.Now().UTC(),
 	}
 	signer := tgcrypto.NewSigner([]byte("shared-secret"))
 	fs := &fakeRangeStreamer{payload: payload}
-	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: smallMeta}, fs, func() bool { return true })
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: fileMeta}, fs, func() bool { return true })
 	srv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
 
 	mainTS := httptest.NewServer(srv.Handler())
@@ -284,9 +273,9 @@ func TestDistributedWorkerRedirectAndSupportsLarge(t *testing.T) {
 		},
 	}
 
-	tokSmall, _ := signer.Sign(11, 0)
-	// <= LargeFileThreshold must 307 redirect to remoteTS.
-	resp, err := noRedirectClient.Get(mainTS.URL + "/dl/" + tokSmall + "/small.mp4")
+	tok, _ := signer.Sign(11, 0)
+	// Any file size up to 4 GB redirects to healthy worker in redirect mode.
+	resp, err := noRedirectClient.Get(mainTS.URL + "/dl/" + tok + "/movie-4gb.mkv")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,53 +283,20 @@ func TestDistributedWorkerRedirectAndSupportsLarge(t *testing.T) {
 	if resp.StatusCode != http.StatusTemporaryRedirect {
 		t.Fatalf("expected 307 redirect to worker, got %d", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != remoteTS.URL+"/dl/"+tokSmall+"/small.mp4" {
+	if loc := resp.Header.Get("Location"); loc != remoteTS.URL+"/dl/"+tok+"/movie-4gb.mkv" {
 		t.Fatalf("unexpected Location header: %q", loc)
 	}
 
 	// ?local=1 must bypass worker redirect and stream locally.
-	localResp, err := noRedirectClient.Get(mainTS.URL + "/dl/" + tokSmall + "/small.mp4?local=1")
+	localReq, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/dl/"+tok+"/movie-4gb.mkv?local=1", nil)
+	localReq.Header.Set("Range", "bytes=0-4")
+	localResp, err := noRedirectClient.Do(localReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = localResp.Body.Close()
-	if localResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 with ?local=1, got %d", localResp.StatusCode)
-	}
-
-	// > LargeFileThreshold must NOT redirect to a supports_large=false worker; stays local.
-	largeMeta := &tginternal.FileMeta{
-		MsgID:    12,
-		FileName: "huge.mkv",
-		Size:     4096, // > threshold 1024
-		MimeType: "video/x-matroska",
-		ModTime:  time.Now().UTC(),
-	}
-	srvLarge := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: largeMeta}, fs, func() bool { return true })
-	srvLarge.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
-	largeTS := httptest.NewServer(srvLarge.Handler())
-	defer largeTS.Close()
-
-	tokLarge, _ := signer.Sign(12, 0)
-	headReq, _ := http.NewRequest(http.MethodHead, largeTS.URL+"/dl/"+tokLarge+"/huge.mkv", nil)
-	headResp, err := noRedirectClient.Do(headReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = headResp.Body.Close()
-	if headResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected large file HEAD to stay local (200), got %d", headResp.StatusCode)
-	}
-
-	rangeReq, _ := http.NewRequest(http.MethodGet, largeTS.URL+"/dl/"+tokLarge+"/huge.mkv", nil)
-	rangeReq.Header.Set("Range", "bytes=0-4")
-	rangeResp, err := noRedirectClient.Do(rangeReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = rangeResp.Body.Close()
-	if rangeResp.StatusCode != http.StatusPartialContent {
-		t.Fatalf("expected large file Range to stream locally (206), got %d", rangeResp.StatusCode)
+	if localResp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("expected 206 with ?local=1 Range, got %d", localResp.StatusCode)
 	}
 }
 
@@ -353,7 +309,7 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 		}
 		if r.URL.Path == "/healthz" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","supports_large":false,"active_streams":0}`))
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","active_streams":0}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -364,7 +320,6 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 	cfg := &config.Config{
 		Port:                    "0",
 		BaseURL:                 "https://main.example",
-		LargeFileThreshold:      1024,
 		MaxConcurrentStreams:    10,
 		MaxStreamsPerIP:         10,
 		WorkerRoutingMode:       "split",

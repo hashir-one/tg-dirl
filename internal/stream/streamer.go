@@ -59,8 +59,8 @@ func NewTelegramFetcher(pool *tginternal.Pool, resolver *tginternal.MediaResolve
 	}
 }
 
-func (f *TelegramFetcher) AcquireStreamWorker(_ context.Context, fileSize int64, exclude map[string]bool) (string, func(), error) {
-	w, err := f.pool.AcquireWorker(fileSize, exclude)
+func (f *TelegramFetcher) AcquireStreamWorker(_ context.Context, _ int64, exclude map[string]bool) (string, func(), error) {
+	w, err := f.pool.AcquireWorker(exclude)
 	if err != nil {
 		return "", nil, err
 	}

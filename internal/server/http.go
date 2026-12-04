@@ -57,8 +57,6 @@ type Server struct {
 	nodes     *state.NodePool
 	keepAlive *state.KeepAlivePinger
 	loginLim  *loginLimiter
-	webLogin  *tginternal.WebLoginManager
-	webLoginOnce sync.Once
 
 	httpServer *http.Server
 	startedAt  time.Time
@@ -129,8 +127,6 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /admin/api/remote-workers/probe", s.requireAdmin(s.handleAdminProbeRemoteWorkers))
 	mux.HandleFunc("POST /admin/api/keepalive/ping", s.requireAdmin(s.handleAdminPingKeepAlive))
 	mux.HandleFunc("GET /admin/api/remote-workers/sso", s.requireAdmin(s.handleAdminRemoteWorkerSSO))
-	mux.HandleFunc("POST /admin/api/session-login/start", s.requireAdmin(s.handleAdminSessionLoginStart))
-	mux.HandleFunc("POST /admin/api/session-login/verify", s.requireAdmin(s.handleAdminSessionLoginVerify))
 	mux.HandleFunc("GET /admin/api/files", s.requireAdmin(s.handleAdminListFiles))
 	mux.HandleFunc("DELETE /admin/api/files/{msgID}", s.requireAdmin(s.handleAdminDeleteFile))
 	mux.HandleFunc("GET /admin/api/logs", s.requireAdmin(s.handleAdminLogs))
@@ -202,13 +198,6 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) supportsLarge() bool {
-	if s.adminPool != nil {
-		return s.adminPool.HasUserWorkers()
-	}
-	return false
-}
-
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	ready := s.isReady()
@@ -217,7 +206,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}
-	supportsLarge := s.supportsLarge()
 	mode := "full"
 	if s.cfg.IsWorkerMode() {
 		mode = "worker"
@@ -226,7 +214,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"status":         map[bool]string{true: "ok", false: "starting"}[ready],
 		"ready":          ready,
 		"mode":           mode,
-		"supports_large": supportsLarge,
 		"active_streams": s.activeStreams.Load(),
 		"uptime_sec":     int64(time.Since(s.startedAt).Seconds()),
 	})
@@ -273,10 +260,6 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		}
 
 		if s.maybeRedirectWorker(w, r, meta, true) {
-			return
-		}
-		if meta.Size > s.cfg.GetLargeFileThreshold() && s.adminPool != nil && !s.supportsLarge() {
-			writeNoStoreError(w, "File exceeds 2 GB bot limit and no user session is active on this node.", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -352,11 +335,10 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 
 		written, streamErr := s.streamer.StreamRange(r.Context(), w, meta, br.Start, br.End)
 		s.bytesServed.Add(written)
+		if s.state != nil && written > 0 {
+			s.state.RecordBytesStreamed(msgID, written)
+		}
 		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
-			if errors.Is(streamErr, tginternal.ErrUserSessionRequired) {
-				s.log.Warn("Stream rejected: user session required for >2GB file", zap.Int("msg_id", msgID), zap.Int64("size", meta.Size))
-				return
-			}
 			s.log.Warn("Stream ended with error",
 				zap.Int("msg_id", msgID),
 				zap.Int64("start", br.Start),
@@ -428,17 +410,16 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 	var target string
 	var ok bool
 	includeSelf := s.cfg.GetWorkerIncludeSelf()
-	threshold := s.cfg.GetLargeFileThreshold()
 	switch mode {
 	case "redirect":
-		target, ok = s.nodes.PickRedirectTarget(meta.Size, threshold, includeSelf, s.activeStreams.Load())
+		target, ok = s.nodes.PickRedirectTarget(includeSelf, s.activeStreams.Load())
 	case "split":
 		// Keep HEAD and initial un-ranged GET local so FDM keeps the main host URL
 		// while explicit Range segments distribute round-robin across eligible workers.
 		if !allowSplit || r.Method != http.MethodGet || strings.TrimSpace(r.Header.Get("Range")) == "" {
 			return false
 		}
-		target, ok = s.nodes.PickSplitTarget(meta.Size, threshold, includeSelf)
+		target, ok = s.nodes.PickSplitTarget(includeSelf)
 	default:
 		return false
 	}

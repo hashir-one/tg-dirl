@@ -25,18 +25,12 @@ import (
 	"tg-dirl/internal/config"
 )
 
-var (
-	ErrNoHealthyWorker     = errors.New("no healthy Telegram streaming worker available")
-	ErrUserSessionRequired = errors.New("files larger than 2 GB require at least one configured USER_SESSION_STRING")
-)
+var ErrNoHealthyWorker = errors.New("no healthy Telegram streaming worker available")
 
-// WorkerKind distinguishes Bot MTProto workers (<= 2 GB) from User Session workers (up to 4 GB).
+// WorkerKind identifies the MTProto worker tier (bot-only 0-4 GB streaming pool).
 type WorkerKind string
 
-const (
-	WorkerBot  WorkerKind = "bot"
-	WorkerUser WorkerKind = "user"
-)
+const WorkerBot WorkerKind = "bot"
 
 // Worker represents an authenticated MTProto client able to stream chunks from LOG_CHANNEL.
 type Worker struct {
@@ -53,7 +47,6 @@ type Worker struct {
 	cooldownUntil atomic.Int64
 	floodUntil    atomic.Int64
 	healthy       atomic.Bool
-	isPremium     atomic.Bool
 }
 
 // IsHealthy reports whether the worker is connected and not currently in FLOOD_WAIT cooldown.
@@ -169,13 +162,12 @@ type WorkerSnapshot struct {
 	ID            string `json:"id"`
 	Kind          string `json:"kind"`
 	Healthy       bool   `json:"healthy"`
-	Premium       bool   `json:"premium,omitempty"`
 	ActiveStreams int64  `json:"active_streams"`
 	CooldownSec   int64  `json:"cooldown_sec"`
 }
 
-// Pool coordinates the primary bot client, optional MULTI_TOKENS bot workers,
-// and optional USER_SESSION_STRINGS workers for >2 GB streaming.
+// Pool coordinates the primary bot client and optional MULTI_TOKENS bot workers
+// for multi-bot 0-4 GB streaming via Telegram MTProto.
 type Pool struct {
 	cfg        *config.Config
 	log        *zap.Logger
@@ -184,7 +176,6 @@ type Pool struct {
 	mu         sync.RWMutex
 	primary    *Worker
 	botWorkers []*Worker
-	usrWorkers []*Worker
 
 	rrCursor atomic.Uint64
 	ready    atomic.Bool
@@ -248,30 +239,10 @@ func (p *Pool) Start(ctx context.Context) error {
 		p.mu.Unlock()
 	}
 
-	for idx, rawSess := range p.cfg.UserSessionStrings {
-		select {
-		case <-poolCtx.Done():
-			return poolCtx.Err()
-		case <-time.After(150 * time.Millisecond):
-		}
-
-		id := fmt.Sprintf("user-%d", idx+1)
-		w, err := p.startUserWorker(poolCtx, id, rawSess)
-		if err != nil {
-			p.log.Warn("User session worker failed to start; >2GB capacity reduced", zap.String("worker", id), zap.Error(err))
-			continue
-		}
-		p.mu.Lock()
-		p.usrWorkers = append(p.usrWorkers, w)
-		p.mu.Unlock()
-	}
-
 	p.ready.Store(true)
-	p.log.Info("Telegram pool started",
+	p.log.Info("Telegram bot pool started (0-4 GB ready)",
 		zap.Int("bot_workers", len(p.botWorkers)),
-		zap.Int("user_workers", len(p.usrWorkers)),
-		zap.String("user_routing", p.cfg.UserSessionRouting),
-		zap.Int64("large_threshold_bytes", p.cfg.LargeFileThreshold),
+		zap.Int("file_pool_size", p.cfg.TGFilePoolSize),
 	)
 	return nil
 }
@@ -295,17 +266,16 @@ func (p *Pool) Primary() *Worker {
 	return p.primary
 }
 
-// MetaCandidates returns connected healthy workers ordered for LOG_CHANNEL resolution:
-// primary bot first, followed by other healthy bot workers, then healthy user workers.
+// MetaCandidates returns connected healthy bot workers ordered for LOG_CHANNEL resolution:
+// primary bot first, followed by additional MULTI_TOKENS bot workers.
 func (p *Pool) MetaCandidates() []*Worker {
 	p.mu.RLock()
 	primary := p.primary
 	bots := append([]*Worker(nil), p.botWorkers...)
-	users := append([]*Worker(nil), p.usrWorkers...)
 	p.mu.RUnlock()
 
-	seen := make(map[string]struct{}, len(bots)+len(users)+1)
-	out := make([]*Worker, 0, len(bots)+len(users)+1)
+	seen := make(map[string]struct{}, len(bots)+1)
+	out := make([]*Worker, 0, len(bots)+1)
 	add := func(w *Worker) {
 		if w == nil || !w.healthy.Load() {
 			return
@@ -320,9 +290,6 @@ func (p *Pool) MetaCandidates() []*Worker {
 	for _, w := range bots {
 		add(w)
 	}
-	for _, w := range users {
-		add(w)
-	}
 	return out
 }
 
@@ -335,34 +302,21 @@ func (p *Pool) WorkerByID(id string) (*Worker, bool) {
 			return w, true
 		}
 	}
-	for _, w := range p.usrWorkers {
-		if w.ID == id {
-			return w, true
-		}
-	}
 	return nil, false
 }
 
-// HasUserWorkers returns true when at least one healthy user-session worker is connected.
-func (p *Pool) HasUserWorkers() bool {
+// HealthyBotCount returns the number of healthy connected bot workers.
+func (p *Pool) HealthyBotCount() int {
 	p.mu.RLock()
-	users := append([]*Worker(nil), p.usrWorkers...)
+	bots := append([]*Worker(nil), p.botWorkers...)
 	p.mu.RUnlock()
-
-	now := time.Now()
-	for _, w := range users {
-		if w.healthy.Load() && w.IsHealthy(now) {
-			return true
-		}
-	}
-	// Also return true if any user worker exists even while briefly cooling down,
-	// so the bot doesn't falsely reject >2GB submissions during a short cooldown.
-	for _, w := range users {
+	count := 0
+	for _, w := range bots {
 		if w.healthy.Load() {
-			return true
+			count++
 		}
 	}
-	return false
+	return count
 }
 
 // LogInputChannel returns the primary bot's InputChannel for LOG_CHANNEL.
@@ -377,19 +331,13 @@ func (p *Pool) LogInputChannel() (*tg.InputChannel, error) {
 	return ch, nil
 }
 
-// MetaClient picks an appropriate raw *tg.Client to query channels.getMessages.
-func (p *Pool) MetaClient(sizeHint int64) *tg.Client {
+// MetaClient picks a healthy raw *tg.Client to query channels.getMessages.
+func (p *Pool) MetaClient(_ int64) *tg.Client {
 	p.mu.RLock()
 	bots := append([]*Worker(nil), p.botWorkers...)
-	users := append([]*Worker(nil), p.usrWorkers...)
 	primary := p.primary
 	p.mu.RUnlock()
 
-	if sizeHint > p.cfg.GetLargeFileThreshold() {
-		if w, err := p.pickBest(users, nil); err == nil {
-			return w.API
-		}
-	}
 	if primary != nil && primary.healthy.Load() {
 		return primary.API
 	}
@@ -399,34 +347,14 @@ func (p *Pool) MetaClient(sizeHint int64) *tg.Client {
 	return nil
 }
 
-// AcquireWorker selects the least-loaded healthy worker eligible for fileSize,
+// AcquireWorker selects the least-loaded healthy bot worker across the 0-4 GB pool,
 // excluding any workers in exclude (used during failover).
-func (p *Pool) AcquireWorker(fileSize int64, exclude map[string]bool) (*Worker, error) {
+func (p *Pool) AcquireWorker(exclude map[string]bool) (*Worker, error) {
 	p.mu.RLock()
 	bots := append([]*Worker(nil), p.botWorkers...)
-	users := append([]*Worker(nil), p.usrWorkers...)
 	p.mu.RUnlock()
 
-	if fileSize > p.cfg.GetLargeFileThreshold() {
-		if len(users) == 0 {
-			return nil, ErrUserSessionRequired
-		}
-		w, err := p.pickBest(users, exclude)
-		if err != nil {
-			return nil, err
-		}
-		return w, nil
-	}
-
-	candidates := bots
-	if p.cfg.GetUserSessionRouting() == "all" && len(users) > 0 {
-		combined := make([]*Worker, 0, len(bots)+len(users))
-		combined = append(combined, bots...)
-		combined = append(combined, users...)
-		candidates = combined
-	}
-
-	return p.pickBest(candidates, exclude)
+	return p.pickBest(bots, exclude)
 }
 
 func (p *Pool) pickBest(candidates []*Worker, exclude map[string]bool) (*Worker, error) {
@@ -476,12 +404,11 @@ func (p *Pool) pickBest(candidates []*Worker, exclude map[string]bool) (*Worker,
 	return nil, ErrNoHealthyWorker
 }
 
-// Snapshots returns live telemetry for all configured workers.
+// Snapshots returns live telemetry for all configured bot workers.
 func (p *Pool) Snapshots() []WorkerSnapshot {
 	p.mu.RLock()
-	all := make([]*Worker, 0, len(p.botWorkers)+len(p.usrWorkers))
-	all = append(all, p.botWorkers...)
-	all = append(all, p.usrWorkers...)
+	all := make([]*Worker, len(p.botWorkers))
+	copy(all, p.botWorkers)
 	p.mu.RUnlock()
 
 	now := time.Now()
@@ -495,7 +422,6 @@ func (p *Pool) Snapshots() []WorkerSnapshot {
 			ID:            w.ID,
 			Kind:          string(w.Kind),
 			Healthy:       w.healthy.Load(),
-			Premium:       w.isPremium.Load(),
 			ActiveStreams: w.ActiveStreams(),
 			CooldownSec:   cd,
 		})
@@ -522,12 +448,11 @@ func (p *Pool) ClearWorkerCooldown(id string) bool {
 	return true
 }
 
-// PingWorkers measures MTProto Ping latency across all configured workers.
+// PingWorkers measures MTProto Ping latency across all configured bot workers.
 func (p *Pool) PingWorkers(ctx context.Context) []WorkerPing {
 	p.mu.RLock()
-	all := make([]*Worker, 0, len(p.botWorkers)+len(p.usrWorkers))
-	all = append(all, p.botWorkers...)
-	all = append(all, p.usrWorkers...)
+	all := make([]*Worker, len(p.botWorkers))
+	copy(all, p.botWorkers)
 	p.mu.RUnlock()
 
 	results := make([]WorkerPing, len(all))
@@ -556,57 +481,6 @@ func (p *Pool) PingWorkers(ctx context.Context) []WorkerPing {
 	}
 	wg.Wait()
 	return results
-}
-
-// AddLiveUserSession starts and connects a newly generated USER_SESSION_STRING into the live pool,
-// persists it into settings.json, and makes >2 GB streaming available immediately without restart.
-func (p *Pool) AddLiveUserSession(reqCtx context.Context, rawSess string) (*WorkerSnapshot, error) {
-	p.mu.RLock()
-	poolCtx := p.poolCtx
-	nextIdx := len(p.usrWorkers) + 1
-	p.mu.RUnlock()
-
-	if poolCtx == nil {
-		return nil, errors.New("telegram pool not started")
-	}
-
-	id := fmt.Sprintf("user-%d", nextIdx)
-	type res struct {
-		w   *Worker
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		w, err := p.startUserWorker(poolCtx, id, rawSess)
-		ch <- res{w: w, err: err}
-	}()
-
-	var w *Worker
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return nil, r.err
-		}
-		w = r.w
-	case <-reqCtx.Done():
-		return nil, reqCtx.Err()
-	}
-
-	p.mu.Lock()
-	p.usrWorkers = append(p.usrWorkers, w)
-	p.mu.Unlock()
-
-	if err := p.cfg.AddPersistedUserSession(rawSess); err != nil {
-		p.log.Warn("Live user worker connected but failed saving to settings.json", zap.Error(err))
-	}
-
-	snap := &WorkerSnapshot{
-		ID:      w.ID,
-		Kind:    string(w.Kind),
-		Healthy: w.healthy.Load(),
-		Premium: w.isPremium.Load(),
-	}
-	return snap, nil
 }
 
 func (p *Pool) sessionStorage(name string) telegram.SessionStorage {
@@ -775,101 +649,6 @@ func (p *Pool) startBotWorker(ctx context.Context, id, token string) (*Worker, e
 			default:
 			}
 			p.log.Warn("Worker bot stopped", zap.String("worker", id), zap.Error(runErr))
-		}
-	}()
-
-	select {
-	case err := <-readyCh:
-		if err != nil {
-			return nil, err
-		}
-		return w, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func (p *Pool) startUserWorker(ctx context.Context, id, encodedSession string) (*Worker, error) {
-	storage, err := ImportSessionString(ctx, encodedSession)
-	if err != nil {
-		return nil, err
-	}
-
-	waiter := floodwait.NewWaiter().
-		WithMaxWait(10 * time.Second).
-		WithServerErrorRetries(2).
-		WithExempt(tg.UploadGetFileRequestTypeID)
-
-	w := &Worker{
-		ID:          id,
-		Kind:        WorkerUser,
-		InflightSem: semaphore.NewWeighted(p.cfg.MaxInflightChunksPerWorker),
-	}
-
-	opts := telegram.Options{
-		Logger:            logzap.New(p.log.Named(id)),
-		SessionStorage:    storage,
-		NoUpdates:         true,
-		Resolver:          dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
-		FilePoolSize:      int64(p.cfg.TGFilePoolSize),
-		FileDCRegularOnly: true,
-		MigrationTimeout:  45 * time.Second,
-		Middlewares:       []telegram.Middleware{waiter},
-		OnAuthLost: func(_ context.Context, err error) error {
-			w.healthy.Store(false)
-			p.log.Error("User session authorization lost (check for AUTH_KEY_DUPLICATED across concurrent servers)",
-				zap.String("worker", id),
-				zap.Error(err),
-			)
-			return err
-		},
-	}
-	client := telegram.NewClient(p.cfg.APIID, p.cfg.APIHash, opts)
-	w.Client = client
-	w.API = client.API()
-
-	readyCh := make(chan error, 1)
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		defer w.healthy.Store(false)
-
-		runErr := waiter.Run(ctx, func(ctx context.Context) error {
-			return client.Run(ctx, func(ctx context.Context) error {
-				self, err := client.Self(ctx)
-				if err != nil {
-					readyCh <- fmt.Errorf("%s session unauthorized: %w", id, err)
-					return err
-				}
-				if self.Bot {
-					err := fmt.Errorf("%s session belongs to a bot account; user account session required for >2GB", id)
-					readyCh <- err
-					return err
-				}
-				ch, err := resolveLogChannel(ctx, client.API(), p.cfg.LogChannel, true)
-				if err != nil {
-					readyCh <- fmt.Errorf("%s cannot access LOG_CHANNEL %q: %w", id, p.cfg.LogChannel, err)
-					return err
-				}
-				w.SetLogChannel(ch)
-				w.isPremium.Store(self.Premium)
-				w.healthy.Store(true)
-				p.log.Info("User session worker connected (>2GB ready)",
-					zap.String("worker", id),
-					zap.Int64("user_id", self.ID),
-					zap.Bool("premium", self.Premium),
-				)
-				readyCh <- nil
-				<-ctx.Done()
-				return nil
-			})
-		})
-		if runErr != nil && !errors.Is(runErr, context.Canceled) {
-			select {
-			case readyCh <- runErr:
-			default:
-			}
-			p.log.Warn("User session worker stopped", zap.String("worker", id), zap.Error(runErr))
 		}
 	}()
 
