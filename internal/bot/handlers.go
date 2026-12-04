@@ -127,13 +127,13 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 	}
 	if h.cfg.IsUserBanned(senderID) {
 		if isPrivate {
-			_, _ = h.replySender(e, u).Text(ctx, "Your access to this bot has been restricted by an administrator.")
+			_, _ = h.replySender(e, u).Text(ctx, "⛔ Your access to this bot has been restricted by an administrator.")
 		}
 		return nil
 	}
 	if !h.cfg.IsUserAllowed(senderID) {
 		if isPrivate {
-			_, _ = h.replySender(e, u).Text(ctx, "Access denied. This bot is restricted to authorized users.")
+			_, _ = h.replySender(e, u).Text(ctx, "🔒 Access denied. This bot is restricted to authorized users.")
 		}
 		return nil
 	}
@@ -143,7 +143,7 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 		cmd := parseCommand(text)
 		switch cmd {
 		case "/start", "/help":
-			return h.handleStart(ctx, e, u)
+			return h.handleStart(ctx, senderID, e, u)
 		case "/ping":
 			return h.handlePing(ctx, e, u)
 		case "/stats":
@@ -162,7 +162,7 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 			return h.handleBroadcastCommand(ctx, senderID, msg, e, u)
 		case "/link":
 			if h.cfg.IsMaintenanceMode() && !h.cfg.IsOwner(senderID) {
-				_, _ = h.replySender(e, u).Text(ctx, "Bot is currently in maintenance mode. Please try again shortly.")
+				_, _ = h.replySender(e, u).Text(ctx, "🛠 Bot is currently in maintenance mode. Please try again shortly.")
 				return nil
 			}
 			return h.handleLinkCommand(ctx, senderID, text, msg, e, u)
@@ -171,14 +171,23 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 
 	if msg.Media == nil {
 		if isPrivate && text != "" {
-			_, _ = h.replySender(e, u).Text(ctx, "Send or forward any file, video, audio, or photo to generate a fast Watch / Direct Download link (for IDM / FDM / VLC).")
+			_, _ = h.replySender(e, u).NoWebpage().StyledText(ctx,
+				styling.Bold("⚡ Send Media to Link"),
+				styling.Plain("\n\nSend or forward any "),
+				styling.Bold("file, video, audio, or photo"),
+				styling.Plain(" (up to "),
+				styling.Bold("4 GB"),
+				styling.Plain(") and I'll return high-speed Watch, Stream & FDM/1DM/IDM links.\n\nUse "),
+				styling.BotCommand("/help"),
+				styling.Plain(" for commands."),
+			)
 		}
 		return nil
 	}
 
 	if h.cfg.IsMaintenanceMode() && !h.cfg.IsOwner(senderID) {
 		if isPrivate {
-			_, _ = h.replySender(e, u).Text(ctx, "Bot is currently in maintenance mode. Active downloads continue uninterrupted; new link generation will resume shortly.")
+			_, _ = h.replySender(e, u).Text(ctx, "🛠 Bot is currently in maintenance mode. Active downloads continue uninterrupted; new links will resume shortly.")
 		}
 		return nil
 	}
@@ -186,24 +195,116 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 	return h.processMediaMessage(ctx, senderID, msg, e, u)
 }
 
-func (h *Handler) handleStart(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
-	brand := h.cfg.GetBrandName()
-	lines := []styling.StyledTextOption{
-		styling.Bold(fmt.Sprintf("%s — Telegram Direct Link & Stream Bot", brand)),
-		styling.Plain("\n\nSend or forward any file, video, audio, or photo and I will generate a fast HTTP direct link with full "),
-		styling.Code("Range"),
-		styling.Plain(" & resume support for "),
-		styling.Bold("IDM, FDM, Aria2, VLC, MX Player"),
-		styling.Plain(" and browsers.\n\n"),
-		styling.Plain("• Max supported file size: "),
-		styling.Bold("4 GB"),
-		styling.Plain("\n• Commands: /ping, /filestats, /link (or /link <count> up to 25), /help"),
+const maxCopyButtonTextLen = 256
+
+type clusterSummary struct {
+	LocalBots    int
+	RemoteOnline int
+	RemoteTotal  int
+	RemoteBots   int
+	IncludeSelf  bool
+	RoutingMode  string
+	EngineLabel  string
+}
+
+func (h *Handler) clusterInfo() clusterSummary {
+	localBots := 0
+	if h.pool != nil {
+		localBots = h.pool.HealthyBotCount()
 	}
-	if ttl := h.cfg.GetLinkTTL(); ttl > 0 {
-		lines = append(lines, styling.Plain(fmt.Sprintf("\n• Link lifetime: %s", ttl)))
+	var remoteOnline, remoteTotal, remoteBots int
+	if h.nodes != nil {
+		remotes := h.nodes.Statuses()
+		remoteTotal = len(remotes)
+		for _, rn := range remotes {
+			if rn.Healthy {
+				remoteOnline++
+				remoteBots += max(1, rn.BotWorkers)
+			}
+		}
+	}
+	routingMode := h.cfg.GetWorkerRoutingMode()
+	includeSelf := h.cfg.GetWorkerIncludeSelf()
+
+	var label string
+	if remoteOnline > 0 && routingMode != "off" {
+		if !includeSelf && (routingMode == "split" || routingMode == "redirect") {
+			label = fmt.Sprintf("Cluster Pool (%d worker %s • %d %s, 0-4 GB)",
+				remoteBots, pluralWord(remoteBots, "bot", "bots"),
+				remoteOnline, pluralWord(remoteOnline, "node", "nodes"))
+		} else {
+			total := max(1, localBots+remoteBots)
+			label = fmt.Sprintf("Cluster Pool (%d %s • %d %s + main, 0-4 GB)",
+				total, pluralWord(total, "bot", "bots"),
+				remoteOnline, pluralWord(remoteOnline, "node", "nodes"))
+		}
+	} else {
+		n := max(1, localBots)
+		label = fmt.Sprintf("Multi-Bot Pool (%d %s, 0-4 GB)", n, pluralWord(n, "bot", "bots"))
 	}
 
-	_, err := h.replySender(e, u).NoWebpage().StyledText(ctx, lines...)
+	return clusterSummary{
+		LocalBots:    localBots,
+		RemoteOnline: remoteOnline,
+		RemoteTotal:  remoteTotal,
+		RemoteBots:   remoteBots,
+		IncludeSelf:  includeSelf,
+		RoutingMode:  routingMode,
+		EngineLabel:  label,
+	}
+}
+
+func pluralWord(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
+	brand := h.cfg.GetBrandName()
+	ci := h.clusterInfo()
+
+	var quote strings.Builder
+	fmt.Fprintf(&quote, "📦 Max Size: 4 GB (native MTProto)\n")
+	fmt.Fprintf(&quote, "⚙️ Engine: %s\n", ci.EngineLabel)
+	fmt.Fprintf(&quote, "🎯 Best With: FDM • 1DM • IDM • Aria2 • VLC • MX Player")
+	if ttl := h.cfg.GetLinkTTL(); ttl > 0 {
+		fmt.Fprintf(&quote, "\n⏱ Link Lifetime: %s", ttl)
+	}
+
+	opts := []styling.StyledTextOption{
+		styling.Bold(fmt.Sprintf("⚡ %s", brand)),
+		styling.Plain("\n"),
+		styling.Italic("High-Speed Telegram Direct Link & Stream Bot"),
+		styling.Plain("\n\n"),
+		styling.Blockquote(quote.String(), false),
+		styling.Plain("\n\n"),
+		styling.Bold("Commands"),
+		styling.Plain("\n• "), styling.BotCommand("/ping"), styling.Plain(" — Latency & worker health"),
+		styling.Plain("\n• "), styling.BotCommand("/filestats"), styling.Plain(" — File & transfer summary"),
+		styling.Plain("\n• "), styling.BotCommand("/link"), styling.Plain(" — Reply to media ("), styling.Code("/link 5"), styling.Plain(" up to 25)"),
+		styling.Plain("\n• "), styling.BotCommand("/help"), styling.Plain(" — Show this guide"),
+	}
+	if h.isOwnerOrOpenAdmin(senderID) {
+		opts = append(opts,
+			styling.Plain("\n\n"),
+			styling.Bold("Owner Controls"),
+			styling.Plain("\n"),
+			styling.BotCommand("/stats"), styling.Plain("  •  "),
+			styling.BotCommand("/admin"), styling.Plain("  •  "),
+			styling.BotCommand("/maintenance"), styling.Plain("\n"),
+			styling.BotCommand("/ban"), styling.Plain("  •  "),
+			styling.BotCommand("/unban"), styling.Plain("  •  "),
+			styling.BotCommand("/broadcast"),
+		)
+	}
+	opts = append(opts, styling.Plain("\n\nSend or forward any file, video, audio, or photo to generate links."))
+	return opts
+}
+
+func (h *Handler) handleStart(ctx context.Context, senderID int64, e tg.Entities, u *tg.UpdateNewMessage) error {
+	_, err := h.replySender(e, u).NoWebpage().StyledText(ctx, h.buildStartStyled(senderID)...)
 	return err
 }
 
@@ -214,68 +315,112 @@ func (h *Handler) handlePing(ctx context.Context, e tg.Entities, u *tg.UpdateNew
 		return nil
 	}
 	if err := primary.Client.Ping(ctx); err != nil {
-		_, rErr := h.replySender(e, u).Textf(ctx, "Ping failed: %v", err)
+		_, rErr := h.replySender(e, u).Textf(ctx, "❌ Ping failed: %v", err)
 		return rErr
 	}
 	latency := time.Since(start).Round(time.Millisecond)
-	snaps := h.pool.Snapshots()
+	ci := h.clusterInfo()
 
-	healthyBots := 0
-	for _, s := range snaps {
-		if s.Healthy {
-			healthyBots++
-		}
+	var quote strings.Builder
+	fmt.Fprintf(&quote, "🤖 Local Coordinator Bots: %d ready", ci.LocalBots)
+	if ci.RemoteTotal > 0 {
+		fmt.Fprintf(&quote, "\n🛰 Remote Workers (%s): %d/%d online (%d streaming %s)",
+			ci.RoutingMode, ci.RemoteOnline, ci.RemoteTotal, ci.RemoteBots, pluralWord(ci.RemoteBots, "bot", "bots"))
 	}
 
-	_, err := h.replySender(e, u).StyledText(ctx,
-		styling.Bold("Pong!"),
-		styling.Plain(fmt.Sprintf(" (%s)\nBot workers (0-4 GB): %d", latency, healthyBots)),
+	_, err := h.replySender(e, u).NoWebpage().StyledText(ctx,
+		styling.Bold("🏓 Pong!"),
+		styling.Plain("  "),
+		styling.Code(latency.String()),
+		styling.Plain("\n\n"),
+		styling.Blockquote(quote.String(), false),
 	)
 	return err
 }
 
-func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities, u *tg.UpdateNewMessage) error {
-	if !h.isOwnerOrOpenAdmin(senderID) {
-		_, err := h.replySender(e, u).Text(ctx, "This command is restricted to bot owners.")
-		return err
-	}
-
+func (h *Handler) buildStatsStyled(ctx context.Context) []styling.StyledTextOption {
 	st := h.stats.Stats()
 	snaps := h.pool.Snapshots()
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Uptime: %s | Maintenance: %t\n", time.Since(st.StartedAt).Round(time.Second), h.cfg.IsMaintenanceMode())
-	fmt.Fprintf(&sb, "Active streams: %d | Total requests: %d\n", st.ActiveStreams, st.TotalRequests)
-	fmt.Fprintf(&sb, "Total streamed: %s\n", formatBytes(st.BytesServed))
-	if h.db != nil {
+	ci := h.clusterInfo()
+
+	maintText := "OFF"
+	if h.cfg.IsMaintenanceMode() {
+		maintText = "ON"
+	}
+	selfPolicy := "offload-only"
+	if ci.IncludeSelf {
+		selfPolicy = "include-self"
+	}
+
+	var overview strings.Builder
+	fmt.Fprintf(&overview, "⏱ Uptime: %s  •  🛠 Maint: %s\n", time.Since(st.StartedAt).Round(time.Second), maintText)
+	fmt.Fprintf(&overview, "🔀 Routing: %s (%s)\n", ci.RoutingMode, selfPolicy)
+	fmt.Fprintf(&overview, "📡 Active: %d  •  📥 Requests: %d\n", st.ActiveStreams, st.TotalRequests)
+	fmt.Fprintf(&overview, "💾 Streamed: %s", formatBytes(st.BytesServed))
+	if h.db != nil && ctx != nil {
 		if active, blocked, banned, err := h.db.UserStats(ctx); err == nil {
-			fmt.Fprintf(&sb, "Bot users: active=%d, blocked=%d, banned=%d\n", active, blocked, banned)
+			fmt.Fprintf(&overview, "\n👥 Users: %d active • %d blocked • %d banned", active, blocked, banned)
 		}
 	}
-	fmt.Fprintf(&sb, "\nWorkers:\n")
+
+	opts := []styling.StyledTextOption{
+		styling.Bold("📊 Cluster Telemetry"),
+		styling.Plain("\n\n"),
+		styling.Blockquote(overview.String(), false),
+		styling.Plain("\n\n"),
+		styling.Bold("🤖 Local Pool"),
+	}
 	for _, w := range snaps {
+		icon := "🟢"
 		status := "ready"
 		if !w.Healthy {
+			icon = "🔴"
 			status = "down"
 		} else if w.CooldownSec > 0 {
+			icon = "🟡"
 			status = fmt.Sprintf("cooldown %ds", w.CooldownSec)
 		}
-		fmt.Fprintf(&sb, "- %s (%s): %s, active=%d\n", w.ID, w.Kind, status, w.ActiveStreams)
+		opts = append(opts,
+			styling.Plain(fmt.Sprintf("\n• %s ", icon)),
+			styling.Code(w.ID),
+			styling.Plain(fmt.Sprintf(" — %s • %d active", status, w.ActiveStreams)),
+		)
 	}
 	if h.nodes != nil {
 		remotes := h.nodes.Statuses()
 		if len(remotes) > 0 {
-			fmt.Fprintf(&sb, "\nRemote Worker Nodes (%s):\n", h.cfg.GetWorkerRoutingMode())
+			opts = append(opts,
+				styling.Plain("\n\n"),
+				styling.Bold(fmt.Sprintf("🛰 Remote Worker Nodes (%s)", ci.RoutingMode)),
+			)
 			for _, rn := range remotes {
+				shortURL := strings.TrimPrefix(strings.TrimPrefix(rn.URL, "https://"), "http://")
 				if rn.Healthy {
-					fmt.Fprintf(&sb, "- %s: online (%dms, bots=%d, active=%d)\n", rn.URL, rn.LatencyMS, rn.BotWorkers, rn.ActiveStreams)
+					opts = append(opts,
+						styling.Plain("\n• 🟢 "),
+						styling.Code(shortURL),
+						styling.Plain(fmt.Sprintf(" — %dms • %d %s • %d active",
+							rn.LatencyMS, rn.BotWorkers, pluralWord(rn.BotWorkers, "bot", "bots"), rn.ActiveStreams)),
+					)
 				} else {
-					fmt.Fprintf(&sb, "- %s: offline (%s)\n", rn.URL, rn.Error)
+					opts = append(opts,
+						styling.Plain("\n• 🔴 "),
+						styling.Code(shortURL),
+						styling.Plain(fmt.Sprintf(" — offline (%s)", rn.Error)),
+					)
 				}
 			}
 		}
 	}
+	return opts
+}
 
-	_, err := h.replySender(e, u).Text(ctx, sb.String())
+func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities, u *tg.UpdateNewMessage) error {
+	if !h.isOwnerOrOpenAdmin(senderID) {
+		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
+		return err
+	}
+	_, err := h.replySender(e, u).NoWebpage().StyledText(ctx, h.buildStatsStyled(ctx)...)
 	return err
 }
 
@@ -285,32 +430,36 @@ func (h *Handler) handleFileStats(ctx context.Context, senderID int64, e tg.Enti
 		return err
 	}
 	if !h.isOwnerOrOpenAdmin(senderID) && !h.allowRate(senderID) {
-		_, _ = h.replySender(e, u).Text(ctx, "Rate limit exceeded. Please wait briefly.")
+		_, _ = h.replySender(e, u).Text(ctx, "⏳ Rate limit exceeded. Please wait briefly.")
 		return nil
 	}
 	sum, err := h.state.GetFileStatsSummary(ctx)
 	if err != nil {
-		_, rErr := h.replySender(e, u).Textf(ctx, "Failed retrieving statistics: %v", err)
+		_, rErr := h.replySender(e, u).Textf(ctx, "❌ Failed retrieving statistics: %v", err)
 		return rErr
 	}
 
-	_, rErr := h.replySender(e, u).StyledText(ctx,
-		styling.Bold("File & Transfer Statistics (UTC)"),
-		styling.Plain(fmt.Sprintf("\n\nToday:\n• Files: %d (%s)\n• Streamed: %s",
-			sum.TodayFiles, formatBytes(sum.TodayBytes), formatBytes(sum.TodayStreamed))),
-		styling.Plain(fmt.Sprintf("\n\nYesterday:\n• Files: %d (%s)",
-			sum.YesterdayFiles, formatBytes(sum.YesterdayBytes))),
-		styling.Plain(fmt.Sprintf("\n\nLast 7 Days:\n• Files: %d (%s)",
-			sum.WeekFiles, formatBytes(sum.WeekBytes))),
-		styling.Plain(fmt.Sprintf("\n\nAll Time:\n• Total Files: %d (%s)\n• Total Streamed: %s",
-			sum.TotalFiles, formatBytes(sum.TotalBytes), formatBytes(sum.TotalStreamed))),
+	var card strings.Builder
+	fmt.Fprintf(&card, "📅 Today\n   %d %s (%s) • Streamed: %s\n\n",
+		sum.TodayFiles, pluralWord(int(sum.TodayFiles), "file", "files"), formatBytes(sum.TodayBytes), formatBytes(sum.TodayStreamed))
+	fmt.Fprintf(&card, "🗓 Yesterday\n   %d %s (%s)\n\n",
+		sum.YesterdayFiles, pluralWord(int(sum.YesterdayFiles), "file", "files"), formatBytes(sum.YesterdayBytes))
+	fmt.Fprintf(&card, "📆 Last 7 Days\n   %d %s (%s)\n\n",
+		sum.WeekFiles, pluralWord(int(sum.WeekFiles), "file", "files"), formatBytes(sum.WeekBytes))
+	fmt.Fprintf(&card, "🏛 All Time\n   %d %s (%s) • Streamed: %s",
+		sum.TotalFiles, pluralWord(int(sum.TotalFiles), "file", "files"), formatBytes(sum.TotalBytes), formatBytes(sum.TotalStreamed))
+
+	_, rErr := h.replySender(e, u).NoWebpage().StyledText(ctx,
+		styling.Bold("📈 File & Transfer Stats (UTC)"),
+		styling.Plain("\n\n"),
+		styling.Blockquote(card.String(), false),
 	)
 	return rErr
 }
 
 func (h *Handler) handleAdminCommand(ctx context.Context, senderID int64, e tg.Entities, u *tg.UpdateNewMessage) error {
 	if !h.isOwnerOrOpenAdmin(senderID) {
-		_, err := h.replySender(e, u).Text(ctx, "This command is restricted to bot owners.")
+		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
 		return err
 	}
 	baseURL := h.cfg.GetBaseURL()
@@ -322,22 +471,33 @@ func (h *Handler) handleAdminCommand(ctx context.Context, senderID int64, e tg.E
 	dashURL := baseURL + "/admin"
 
 	builder := h.replySender(e, u).NoWebpage()
+	var rows []tg.KeyboardInlineButtonRow
 	if strings.HasPrefix(baseURL, "https://") {
-		builder = builder.Markup(markup.InlineKeyboard(
-			markup.InlineButtonRow(markup.URL("Open Admin Dashboard (5m SSO)", ssoURL)),
-		))
+		row := []tg.KeyboardInlineButton{
+			markup.URL("🚀 Open Admin Dashboard", ssoURL, markup.StyleBgPrimary()),
+		}
+		if len(dashURL) <= maxCopyButtonTextLen {
+			row = append(row, markup.Copy("📋 Copy URL", dashURL))
+		}
+		rows = append(rows, markup.InlineButtonRow(row...))
 	}
+	if len(rows) > 0 {
+		builder = builder.Markup(markup.InlineKeyboard(rows...))
+	}
+
 	_, err = builder.StyledText(ctx,
-		styling.Bold("Admin Panel Access"),
-		styling.Plain("\n\nDashboard URL: "), styling.Code(dashURL),
-		styling.Plain("\nOne-click owner SSO (expires in 5m):\n"), styling.Code(ssoURL),
+		styling.Bold("🔐 Admin Panel Access"),
+		styling.Plain("\n\n"),
+		styling.Blockquote("One-click owner SSO session expires in 5 minutes.", false),
+		styling.Plain("\n\nDashboard:\n"), styling.Code(dashURL),
+		styling.Plain("\n\nOwner SSO Link:\n"), styling.Code(ssoURL),
 	)
 	return err
 }
 
 func (h *Handler) handleBanCommand(ctx context.Context, senderID int64, text string, ban bool, e tg.Entities, u *tg.UpdateNewMessage) error {
 	if !h.isOwnerOrOpenAdmin(senderID) {
-		_, err := h.replySender(e, u).Text(ctx, "This command is restricted to bot owners.")
+		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
 		return err
 	}
 	fields := strings.Fields(text)
@@ -347,11 +507,11 @@ func (h *Handler) handleBanCommand(ctx context.Context, senderID int64, text str
 	}
 	targetID, err := strconv.ParseInt(fields[1], 10, 64)
 	if err != nil || targetID <= 0 {
-		_, rErr := h.replySender(e, u).Text(ctx, "Invalid Telegram user ID.")
+		_, rErr := h.replySender(e, u).Text(ctx, "❌ Invalid Telegram user ID.")
 		return rErr
 	}
 	if err := h.cfg.BanUser(targetID, ban); err != nil {
-		_, rErr := h.replySender(e, u).Textf(ctx, "Failed: %v", err)
+		_, rErr := h.replySender(e, u).Textf(ctx, "❌ Failed: %v", err)
 		return rErr
 	}
 	if h.db != nil {
@@ -361,13 +521,13 @@ func (h *Handler) handleBanCommand(ctx context.Context, senderID int64, text str
 	if ban {
 		action = "banned"
 	}
-	_, rErr := h.replySender(e, u).Textf(ctx, "User %d %s and saved.", targetID, action)
+	_, rErr := h.replySender(e, u).Textf(ctx, "✅ User %d %s and saved.", targetID, action)
 	return rErr
 }
 
 func (h *Handler) handleMaintenanceCommand(ctx context.Context, senderID int64, text string, e tg.Entities, u *tg.UpdateNewMessage) error {
 	if !h.isOwnerOrOpenAdmin(senderID) {
-		_, err := h.replySender(e, u).Text(ctx, "This command is restricted to bot owners.")
+		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
 		return err
 	}
 	fields := strings.Fields(text)
@@ -384,20 +544,20 @@ func (h *Handler) handleMaintenanceCommand(ctx context.Context, senderID int64, 
 		}
 	}
 	if err := h.cfg.SetMaintenance(next); err != nil {
-		_, rErr := h.replySender(e, u).Textf(ctx, "Failed saving state: %v", err)
+		_, rErr := h.replySender(e, u).Textf(ctx, "❌ Failed saving state: %v", err)
 		return rErr
 	}
 	stateWord := "DISABLED"
 	if next {
 		stateWord = "ENABLED"
 	}
-	_, err := h.replySender(e, u).Textf(ctx, "Maintenance mode is now %s.", stateWord)
+	_, err := h.replySender(e, u).Textf(ctx, "🛠 Maintenance mode is now %s.", stateWord)
 	return err
 }
 
 func (h *Handler) handleBroadcastCommand(ctx context.Context, senderID int64, msg *tg.Message, e tg.Entities, u *tg.UpdateNewMessage) error {
 	if !h.isOwnerOrOpenAdmin(senderID) {
-		_, err := h.replySender(e, u).Text(ctx, "This command is restricted to bot owners.")
+		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
 		return err
 	}
 	if h.db == nil {
@@ -410,21 +570,21 @@ func (h *Handler) handleBroadcastCommand(ctx context.Context, senderID int64, ms
 		return err
 	}
 	if !h.broadcasting.CompareAndSwap(false, true) {
-		_, err := h.replySender(e, u).Text(ctx, "A broadcast is already running.")
+		_, err := h.replySender(e, u).Text(ctx, "⏳ A broadcast is already running.")
 		return err
 	}
 
 	fromPeer, err := resolveInputPeer(msg.PeerID, e)
 	if err != nil {
 		h.broadcasting.Store(false)
-		_, rErr := h.replySender(e, u).Textf(ctx, "Cannot resolve source chat: %v", err)
+		_, rErr := h.replySender(e, u).Textf(ctx, "❌ Cannot resolve source chat: %v", err)
 		return rErr
 	}
 
 	targets, err := h.db.ListBroadcastTargets(ctx)
 	if err != nil {
 		h.broadcasting.Store(false)
-		_, rErr := h.replySender(e, u).Textf(ctx, "Failed loading users: %v", err)
+		_, rErr := h.replySender(e, u).Textf(ctx, "❌ Failed loading users: %v", err)
 		return rErr
 	}
 	if len(targets) == 0 {
@@ -433,7 +593,7 @@ func (h *Handler) handleBroadcastCommand(ctx context.Context, senderID int64, ms
 		return rErr
 	}
 
-	_, _ = h.replySender(e, u).Textf(ctx, "Starting broadcast to %d user(s)...", len(targets))
+	_, _ = h.replySender(e, u).Textf(ctx, "📢 Starting broadcast to %d user(s)...", len(targets))
 	srcMsgID := replyHdr.ReplyToMsgID
 	replyToUserPeer := &tg.InputPeerUser{UserID: senderID}
 	if uObj, ok := e.Users[senderID]; ok && uObj != nil {
@@ -488,7 +648,7 @@ func (h *Handler) handleBroadcastCommand(ctx context.Context, senderID int64, ms
 
 		sCtx, sCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer sCancel()
-		summary := fmt.Sprintf("Broadcast completed in %s\n• Sent: %d\n• Blocked/Failed: %d\n• Skipped (no hash): %d",
+		summary := fmt.Sprintf("✅ Broadcast completed in %s\n• Sent: %d\n• Blocked/Failed: %d\n• Skipped (no hash): %d",
 			time.Since(start).Round(time.Second), sent, failed, skipped)
 		_, _ = message.NewSender(primary.API).To(replyToUserPeer).Text(sCtx, summary)
 	}()
@@ -569,12 +729,12 @@ func (h *Handler) handleLinkCommand(ctx context.Context, senderID int64, text st
 
 func (h *Handler) processBatchMedia(ctx context.Context, senderID int64, targets []*tg.Message, e tg.Entities, u *tg.UpdateNewMessage) error {
 	if !h.allowRate(senderID) {
-		_, _ = h.replySender(e, u).Text(ctx, "Rate limit exceeded. Please wait a few seconds before sending more requests.")
+		_, _ = h.replySender(e, u).Text(ctx, "⏳ Rate limit exceeded. Please wait a few seconds before sending more requests.")
 		return nil
 	}
 
 	var lines []styling.StyledTextOption
-	lines = append(lines, styling.Bold(fmt.Sprintf("Batch Direct Links (%d files)", len(targets))))
+	lines = append(lines, styling.Bold(fmt.Sprintf("📦 Batch Direct Links (%d files)", len(targets))))
 	processed := 0
 
 	for _, target := range targets {
@@ -591,11 +751,11 @@ func (h *Handler) processBatchMedia(ctx context.Context, senderID int64, targets
 		lines = append(lines,
 			styling.Plain(fmt.Sprintf("\n\n%d. ", processed)),
 			styling.Bold(res.Meta.FileName),
-			styling.Plain(fmt.Sprintf(" (%s)\nDL: ", formatBytes(res.Meta.Size))),
+			styling.Plain(fmt.Sprintf(" (%s)\n   ⬇️ ", formatBytes(res.Meta.Size))),
 			styling.Code(res.DownloadURL),
 		)
 		if h.cfg.WatchPlayerEnabled() {
-			lines = append(lines, styling.Plain("\nWatch: "), styling.Code(res.WatchURL))
+			lines = append(lines, styling.Plain("\n   ▶️ "), styling.TextURL("Watch Online", res.WatchURL))
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
@@ -680,10 +840,7 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 	streamURL := fmt.Sprintf("%s/stream/%s/%s", baseURL, token, escapedName)
 	watchURL := fmt.Sprintf("%s/watch/%s/%s", baseURL, token, escapedName)
 
-	tierLabel := fmt.Sprintf("Multi-Bot Pool (%d bot, 0-4 GB)", max(1, h.pool.HealthyBotCount()))
-	if bots := h.pool.HealthyBotCount(); bots > 1 {
-		tierLabel = fmt.Sprintf("Multi-Bot Pool (%d bots, 0-4 GB)", bots)
-	}
+	tierLabel := h.clusterInfo().EngineLabel
 
 	if h.state != nil {
 		h.state.RecordFile(state.RecentFile{
@@ -727,16 +884,118 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 	}, "", nil
 }
 
+func (h *Handler) buildMediaReply(res *generatedLink) ([]styling.StyledTextOption, tg.ReplyMarkupClass) {
+	var metaCard strings.Builder
+	fmt.Fprintf(&metaCard, "📄 %s\n", res.Meta.FileName)
+	fmt.Fprintf(&metaCard, "💾 %s  •  🎞 %s\n", formatBytes(res.Meta.Size), res.Meta.MimeType)
+	fmt.Fprintf(&metaCard, "⚙️ %s", res.TierLabel)
+	if ttl := h.cfg.GetLinkTTL(); ttl > 0 {
+		fmt.Fprintf(&metaCard, "\n⏱ Expires in: %s", ttl)
+	}
+
+	textOpts := []styling.StyledTextOption{
+		styling.Bold("⚡ Direct Link Ready"),
+		styling.Plain("\n\n"),
+		styling.Blockquote(metaCard.String(), false),
+		styling.Plain("\n\n"),
+		styling.Bold("⬇️ Download"),
+		styling.Italic(" (FDM / 1DM / IDM / Browser)"),
+		styling.Plain("\n"),
+		styling.Code(res.DownloadURL),
+		styling.Plain("\n\n"),
+		styling.Bold("🎬 Direct Stream"),
+		styling.Italic(" (VLC / MX Player)"),
+		styling.Plain("\n"),
+		styling.Code(res.StreamURL),
+	}
+	if h.cfg.WatchPlayerEnabled() {
+		textOpts = append(textOpts,
+			styling.Plain("\n\n"),
+			styling.Bold("▶️ Watch Online: "),
+			styling.TextURL("Open Web Player", res.WatchURL),
+		)
+	}
+	if res.MetaURL != "" {
+		if h.cfg.GetWorkerRoutingMode() == "split" {
+			textOpts = append(textOpts,
+				styling.Plain("\n"),
+				styling.Bold("📦 Metalink: "),
+				styling.TextURL("Download .metalink (Aria2 / Motrix)", res.MetaURL),
+				styling.Plain("\n\n"),
+				styling.Italic("💡 Tip: Paste the Download link above directly in FDM / 1DM / IDM to split across all workers."),
+			)
+		} else {
+			textOpts = append(textOpts,
+				styling.Plain("\n"),
+				styling.Bold("📦 Metalink: "),
+				styling.TextURL("Download .metalink", res.MetaURL),
+			)
+		}
+	}
+	if len(res.MirrorDownloadURLs) > 0 {
+		textOpts = append(textOpts, styling.Plain("\n\n"), styling.Bold("🔁 Worker Mirrors: "))
+		for idx, mu := range res.MirrorDownloadURLs {
+			if idx > 0 {
+				textOpts = append(textOpts, styling.Plain("  •  "))
+			}
+			textOpts = append(textOpts, styling.TextURL(fmt.Sprintf("Mirror %d", idx+1), mu))
+		}
+	}
+
+	baseURL := h.cfg.GetBaseURL()
+	var replyMarkup tg.ReplyMarkupClass
+	// Telegram rejects non-HTTPS URLs inside KeyboardButtonURL with BUTTON_URL_INVALID.
+	if strings.HasPrefix(baseURL, "https://") {
+		var rows []tg.KeyboardInlineButtonRow
+
+		var row1 []tg.KeyboardInlineButton
+		if len(res.DownloadURL) <= maxCopyButtonTextLen {
+			row1 = append(row1, markup.Copy("📋 Copy Download", res.DownloadURL, markup.StyleBgPrimary()))
+		}
+		row1 = append(row1, markup.URL("⬇️ Download", res.DownloadURL, markup.StyleBgSuccess()))
+		rows = append(rows, markup.InlineButtonRow(row1...))
+
+		var row2 []tg.KeyboardInlineButton
+		if h.cfg.WatchPlayerEnabled() {
+			row2 = append(row2, markup.URL("▶️ Watch Online", res.WatchURL, markup.StyleBgPrimary()))
+		}
+		if len(res.StreamURL) <= maxCopyButtonTextLen {
+			row2 = append(row2, markup.Copy("📋 Copy Stream", res.StreamURL))
+		} else {
+			row2 = append(row2, markup.URL("🎬 Stream (VLC)", res.StreamURL))
+		}
+		if len(row2) > 0 {
+			rows = append(rows, markup.InlineButtonRow(row2...))
+		}
+
+		var row3 []tg.KeyboardInlineButton
+		if res.MetaURL != "" && strings.HasPrefix(res.MetaURL, "https://") {
+			row3 = append(row3, markup.URL("📦 Metalink (.metalink)", res.MetaURL))
+		}
+		for idx, mu := range res.MirrorDownloadURLs {
+			if strings.HasPrefix(mu, "https://") && idx < 2 {
+				row3 = append(row3, markup.URL(fmt.Sprintf("🔁 Mirror %d", idx+1), mu))
+			}
+		}
+		if len(row3) > 0 {
+			rows = append(rows, markup.InlineButtonRow(row3...))
+		}
+		replyMarkup = markup.InlineKeyboard(rows...)
+	}
+
+	return textOpts, replyMarkup
+}
+
 func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *tg.Message, e tg.Entities, u *tg.UpdateNewMessage) error {
 	if !h.allowRate(senderID) {
-		_, _ = h.replySender(e, u).Text(ctx, "Rate limit exceeded. Please wait a few seconds before sending more files.")
+		_, _ = h.replySender(e, u).Text(ctx, "⏳ Rate limit exceeded. Please wait a few seconds before sending more files.")
 		return nil
 	}
 
 	res, skipReason, err := h.createLinkForMessage(ctx, senderID, msg, e)
 	if err != nil {
 		h.log.Error("Failed to forward media to LOG_CHANNEL", zap.Error(err), zap.Int("msg_id", msg.ID))
-		_, rErr := h.replySender(e, u).Text(ctx, "Failed to archive file for direct linking. Please verify the bot is an admin in LOG_CHANNEL.")
+		_, rErr := h.replySender(e, u).Text(ctx, "❌ Failed to archive file for direct linking. Please verify the bot is an admin in LOG_CHANNEL.")
 		return rErr
 	}
 	if skipReason != "" {
@@ -744,67 +1003,10 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 		return rErr
 	}
 
-	textOpts := []styling.StyledTextOption{
-		styling.Bold("Direct Link Ready"),
-		styling.Plain("\n\nFile: "), styling.Code(res.Meta.FileName),
-		styling.Plain("\nSize: "), styling.Bold(formatBytes(res.Meta.Size)),
-		styling.Plain("\nType: "), styling.Code(res.Meta.MimeType),
-		styling.Plain("\nEngine: "), styling.Plain(res.TierLabel),
-		styling.Plain("\n\nDownload (IDM / FDM):\n"), styling.Code(res.DownloadURL),
-	}
-	if h.cfg.GetWorkerRoutingMode() == "split" && res.MetaURL != "" {
-		textOpts = append(textOpts, styling.Italic("\n(Multi-server split active: paste the Download link above directly in FDM/IDM — do NOT paste .metalink in FDM 6)"))
-	}
-	textOpts = append(textOpts, styling.Plain("\n\nDirect Stream (VLC / MX):\n"), styling.Code(res.StreamURL))
-	if h.cfg.WatchPlayerEnabled() {
-		textOpts = append(textOpts, styling.Plain("\n\nWatch Online:\n"), styling.Code(res.WatchURL))
-	}
-	if res.MetaURL != "" {
-		textOpts = append(textOpts, styling.Plain("\n\nMetalink (Aria2 / Motrix / FDM 3.x):\n"), styling.Code(res.MetaURL))
-	}
-	if len(res.MirrorDownloadURLs) > 0 {
-		textOpts = append(textOpts, styling.Plain("\n\nFast Worker Mirrors (Aria2 / IDM):"))
-		for idx, mu := range res.MirrorDownloadURLs {
-			textOpts = append(textOpts, styling.Plain(fmt.Sprintf("\n• Mirror %d: ", idx+1)), styling.Code(mu))
-		}
-	}
-
-	baseURL := h.cfg.GetBaseURL()
+	textOpts, replyMarkup := h.buildMediaReply(res)
 	builder := h.replySender(e, u).NoWebpage()
-	// Telegram rejects non-HTTPS URLs inside KeyboardButtonURL with BUTTON_URL_INVALID.
-	if strings.HasPrefix(baseURL, "https://") {
-		var rows []tg.KeyboardInlineButtonRow
-		if h.cfg.WatchPlayerEnabled() {
-			rows = append(rows,
-				markup.InlineButtonRow(
-					markup.URL("Watch Online", res.WatchURL),
-					markup.URL("Download (IDM / FDM)", res.DownloadURL),
-				),
-				markup.InlineButtonRow(
-					markup.URL("Direct Stream", res.StreamURL),
-				),
-			)
-		} else {
-			rows = append(rows,
-				markup.InlineButtonRow(
-					markup.URL("Download (IDM / FDM)", res.DownloadURL),
-					markup.URL("Direct Stream", res.StreamURL),
-				),
-			)
-		}
-		if res.MetaURL != "" && strings.HasPrefix(res.MetaURL, "https://") {
-			rows = append(rows, markup.InlineButtonRow(markup.URL("Metalink (Aria2 / Motrix)", res.MetaURL)))
-		}
-		var mirrorBtns []tg.KeyboardInlineButton
-		for idx, mu := range res.MirrorDownloadURLs {
-			if strings.HasPrefix(mu, "https://") && idx < 2 {
-				mirrorBtns = append(mirrorBtns, markup.URL(fmt.Sprintf("Mirror %d (IDM)", idx+1), mu))
-			}
-		}
-		if len(mirrorBtns) > 0 {
-			rows = append(rows, markup.InlineButtonRow(mirrorBtns...))
-		}
-		builder = builder.Markup(markup.InlineKeyboard(rows...))
+	if replyMarkup != nil {
+		builder = builder.Markup(replyMarkup)
 	}
 
 	_, err = builder.StyledText(ctx, textOpts...)
