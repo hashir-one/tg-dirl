@@ -604,10 +604,9 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 		Logger:            logzap.New(p.log.Named("primary")),
 		SessionStorage:    p.sessionStorage("primary"),
 		NoUpdates:         workerOnly,
-		Resolver:          dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
-		FilePoolSize:      int64(p.cfg.TGFilePoolSize),
-		FileDCRegularOnly: true,
-		MigrationTimeout:  45 * time.Second,
+		Resolver:         dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
+		FilePoolSize:     int64(p.cfg.TGFilePoolSize),
+		MigrationTimeout: 45 * time.Second,
 		Middlewares:       []telegram.Middleware{waiter},
 	}
 	if gaps != nil {
@@ -691,10 +690,9 @@ func (p *Pool) startBotWorker(ctx context.Context, id, token string) (*Worker, e
 		Logger:            logzap.New(p.log.Named(id)),
 		SessionStorage:    p.sessionStorage(id),
 		NoUpdates:         true,
-		Resolver:          dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
-		FilePoolSize:      int64(p.cfg.TGFilePoolSize),
-		FileDCRegularOnly: true,
-		MigrationTimeout:  45 * time.Second,
+		Resolver:         dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
+		FilePoolSize:     int64(p.cfg.TGFilePoolSize),
+		MigrationTimeout: 45 * time.Second,
 		Middlewares:       []telegram.Middleware{waiter},
 	}
 	client := telegram.NewClient(p.cfg.APIID, p.cfg.APIHash, opts)
@@ -771,10 +769,9 @@ func (p *Pool) startUserWorker(ctx context.Context, id, encodedSession string) (
 		Logger:            logzap.New(p.log.Named(id)),
 		SessionStorage:    storage,
 		NoUpdates:         true,
-		Resolver:          dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
-		FilePoolSize:      int64(p.cfg.TGFilePoolSize),
-		FileDCRegularOnly: true,
-		MigrationTimeout:  45 * time.Second,
+		Resolver:         dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
+		FilePoolSize:     int64(p.cfg.TGFilePoolSize),
+		MigrationTimeout: 45 * time.Second,
 		Middlewares:       []telegram.Middleware{waiter},
 		OnAuthLost: func(_ context.Context, err error) error {
 			w.healthy.Store(false)

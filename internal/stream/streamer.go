@@ -22,7 +22,7 @@ import (
 
 const (
 	writeBufferSize   = 256 * 1024
-	maxChunkRetries   = 4
+	maxChunkRetries   = 6
 	maxInlineFloodSec = 20 * time.Second
 )
 
@@ -244,29 +244,64 @@ func (wh *workerHolder) current() string {
 	return id
 }
 
-func (wh *workerHolder) failover(ctx context.Context, fetcher ChunkFetcher, failedID string, cooldown time.Duration) (string, bool) {
+func (wh *workerHolder) failoverWithMeta(
+	ctx context.Context,
+	fetcher ChunkFetcher,
+	msgID int,
+	failedID string,
+	cooldown time.Duration,
+) (string, *tginternal.FileMeta, bool) {
 	wh.mu.Lock()
 	defer wh.mu.Unlock()
+
+	if failedID != "" && wh.workerID != "" && wh.workerID != failedID && !wh.tried[wh.workerID] {
+		meta, err := fetcher.MetaForWorker(ctx, msgID, wh.workerID)
+		if err == nil {
+			return wh.workerID, meta, true
+		}
+	}
+
+	tried := make(map[string]bool, len(wh.tried)+4)
+	for k, v := range wh.tried {
+		tried[k] = v
+	}
+	if failedID != "" {
+		tried[failedID] = true
+	}
+
+	var nextID string
+	var nextRelease func()
+	var nextMeta *tginternal.FileMeta
+	for attempt := 0; attempt < 4; attempt++ {
+		candID, candRelease, err := fetcher.AcquireStreamWorker(ctx, wh.fileSize, tried)
+		if err != nil {
+			break
+		}
+		meta, mErr := fetcher.MetaForWorker(ctx, msgID, candID)
+		if mErr == nil {
+			nextID = candID
+			nextRelease = candRelease
+			nextMeta = meta
+			break
+		}
+		candRelease()
+		fetcher.MarkWorkerCooldown(candID, 30*time.Second)
+		tried[candID] = true
+	}
+	if nextID == "" {
+		return "", nil, false
+	}
 
 	if failedID != "" {
 		fetcher.MarkWorkerCooldown(failedID, cooldown)
 		wh.tried[failedID] = true
-	}
-	// If another goroutine already switched workers, return the new worker immediately.
-	if wh.workerID != "" && wh.workerID != failedID && !wh.tried[wh.workerID] {
-		return wh.workerID, true
-	}
-
-	nextID, nextRelease, err := fetcher.AcquireStreamWorker(ctx, wh.fileSize, wh.tried)
-	if err != nil {
-		return "", false
 	}
 	if wh.release != nil {
 		wh.release()
 	}
 	wh.workerID = nextID
 	wh.release = nextRelease
-	return nextID, true
+	return nextID, nextMeta, true
 }
 
 func (wh *workerHolder) close() {
@@ -298,16 +333,12 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 	}
 	defer wh.close()
 
-	var workerMeta *tginternal.FileMeta
-	for attempt := 0; attempt < 4; attempt++ {
-		workerMeta, err = s.fetcher.MetaForWorker(ctx, meta.MsgID, workerID)
-		if err == nil {
-			break
-		}
+	workerMeta, err := s.fetcher.MetaForWorker(ctx, meta.MsgID, workerID)
+	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
 			return 0, fmt.Errorf("resolve worker file reference: %w", err)
 		}
-		nextID, ok := wh.failover(ctx, s.fetcher, workerID, 30*time.Second)
+		nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, meta.MsgID, workerID, 30*time.Second)
 		if !ok {
 			return 0, fmt.Errorf("resolve worker file reference: %w", err)
 		}
@@ -317,10 +348,7 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 			zap.String("to_worker", nextID),
 			zap.Error(err),
 		)
-		workerID = nextID
-	}
-	if err != nil {
-		return 0, fmt.Errorf("resolve worker file reference: %w", err)
+		workerMeta = nextMeta
 	}
 	mh := &metaHolder{meta: workerMeta}
 
@@ -509,6 +537,7 @@ func (s *Streamer) fetchChunkWithRetry(
 	buf := s.pool.Get()
 	refreshedOnce := false
 
+	floodSleeps := 0
 	for attempt := 0; attempt < maxChunkRetries; attempt++ {
 		if ctx.Err() != nil {
 			s.pool.Put(buf)
@@ -538,20 +567,21 @@ func (s *Streamer) fetchChunkWithRetry(
 			s.log.Warn("Failed to refresh file_reference", zap.Int("msg_id", curMeta.MsgID), zap.String("worker", workerID), zap.Error(rErr))
 		}
 
-		// Handle FLOOD_WAIT by rotating to another healthy worker or sleeping briefly.
+		// Handle FLOOD_WAIT by rotating only to a worker that can actually resolve msgID,
+		// otherwise sleeping inline on the active worker when wait <= maxInlineFloodSec.
 		if waitDur, isFlood := tgerr.AsFloodWait(err); isFlood {
-			if nextID, ok := wh.failover(ctx, s.fetcher, workerID, waitDur); ok {
+			if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.MsgID, workerID, waitDur); ok {
 				s.log.Warn("Worker hit FLOOD_WAIT; failed over chunk",
 					zap.String("from_worker", workerID),
 					zap.String("to_worker", nextID),
 					zap.Duration("wait", waitDur),
 				)
-				if nextMeta, mErr := s.fetcher.MetaForWorker(ctx, curMeta.MsgID, nextID); mErr == nil {
-					mh.set(nextMeta)
-				}
+				mh.set(nextMeta)
 				continue
 			}
-			if waitDur <= maxInlineFloodSec {
+			if waitDur <= maxInlineFloodSec && floodSleeps < 3 {
+				floodSleeps++
+				attempt-- // Don't exhaust normal retry budget on short inline FLOOD_WAIT sleeps.
 				timer := time.NewTimer(waitDur)
 				select {
 				case <-timer.C:

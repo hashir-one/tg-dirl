@@ -228,3 +228,52 @@ func TestStreamRangeMetaFailoverToUserWorker(t *testing.T) {
 		t.Fatalf("expected user-1 cooldown 30s after meta failure, got %v", fetcher.cooldowns["user-1"])
 	}
 }
+
+func TestStreamRangeFloodWaitSleepsInlineWhenAlternateCannotResolveMeta(t *testing.T) {
+	const totalSize int64 = 2*ChunkSize + 512
+	fetcher := &mockChunkFetcher{
+		fileSize:       totalSize,
+		failFileRefOn:  -1,
+		floodWaitOn:    1,
+		failMetaWorker: "user-2",
+	}
+	cfg := &config.Config{
+		StreamPrefetchChunks: 2,
+		ChunkCacheMB:         0,
+	}
+	s := NewStreamer(cfg, zap.NewNop(), fetcher)
+
+	// Override FloodWait mock error on chunk 1 to 1s via custom wrapper so test runs quickly.
+	wrapped := &flood1sFetcher{mockChunkFetcher: fetcher}
+	s = NewStreamer(cfg, zap.NewNop(), wrapped)
+
+	var out bytes.Buffer
+	written, err := s.StreamRange(context.Background(), &out, &tginternal.FileMeta{
+		MsgID: 404,
+		Size:  totalSize,
+	}, 0, totalSize-1)
+	if err != nil {
+		t.Fatalf("expected inline sleep on user-1 when alternate user-2 cannot resolve meta, got %v", err)
+	}
+	if written != totalSize || !bytes.Equal(out.Bytes(), expectedSlice(0, totalSize-1)) {
+		t.Fatalf("bytes mismatch: written=%d want=%d", written, totalSize)
+	}
+	if fetcher.cooldowns["user-2"] != 30*time.Second {
+		t.Fatalf("expected broken failover target user-2 cooled down 30s, got %v", fetcher.cooldowns["user-2"])
+	}
+}
+
+type flood1sFetcher struct {
+	*mockChunkFetcher
+}
+
+func (f *flood1sFetcher) FetchChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, chunkIdx int64, dst []byte) (int, error) {
+	f.mu.Lock()
+	if f.floodWaitOn >= 0 && chunkIdx == f.floodWaitOn && !f.floodTriggered && workerID == "user-1" {
+		f.floodTriggered = true
+		f.mu.Unlock()
+		return 0, tgerr.New(420, "FLOOD_WAIT_1")
+	}
+	f.mu.Unlock()
+	return f.mockChunkFetcher.FetchChunk(ctx, workerID, meta, chunkIdx, dst)
+}
