@@ -298,7 +298,27 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 	}
 	defer wh.close()
 
-	workerMeta, err := s.fetcher.MetaForWorker(ctx, meta.MsgID, workerID)
+	var workerMeta *tginternal.FileMeta
+	for attempt := 0; attempt < 4; attempt++ {
+		workerMeta, err = s.fetcher.MetaForWorker(ctx, meta.MsgID, workerID)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
+			return 0, fmt.Errorf("resolve worker file reference: %w", err)
+		}
+		nextID, ok := wh.failover(ctx, s.fetcher, workerID, 30*time.Second)
+		if !ok {
+			return 0, fmt.Errorf("resolve worker file reference: %w", err)
+		}
+		s.log.Warn("Worker failed resolving message metadata; failing over",
+			zap.Int("msg_id", meta.MsgID),
+			zap.String("from_worker", workerID),
+			zap.String("to_worker", nextID),
+			zap.Error(err),
+		)
+		workerID = nextID
+	}
 	if err != nil {
 		return 0, fmt.Errorf("resolve worker file reference: %w", err)
 	}

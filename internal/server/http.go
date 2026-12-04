@@ -251,28 +251,32 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		msgID, err := s.signer.Verify(token)
 		if err != nil {
 			if errors.Is(err, tgcrypto.ErrExpiredToken) {
-				http.Error(w, "Download link has expired.", http.StatusGone)
+				writeNoStoreError(w, "Download link has expired.", http.StatusGone)
 				return
 			}
-			http.Error(w, "Invalid download link.", http.StatusForbidden)
+			writeNoStoreError(w, "Invalid download link.", http.StatusForbidden)
 			return
 		}
 
 		meta, err := s.metaLookup.Get(r.Context(), msgID)
 		if err != nil {
 			if errors.Is(err, tginternal.ErrMessageNotFound) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
-				http.Error(w, "File not found or deleted.", http.StatusNotFound)
+				writeNoStoreError(w, "File not found or deleted.", http.StatusNotFound)
 				return
 			}
 			if errors.Is(err, context.Canceled) {
 				return
 			}
 			s.log.Warn("Metadata lookup failed", zap.Int("msg_id", msgID), zap.Error(err))
-			http.Error(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
+			writeNoStoreError(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
 			return
 		}
 
 		if s.maybeRedirectWorker(w, r, meta, true) {
+			return
+		}
+		if meta.Size > s.cfg.GetLargeFileThreshold() && s.adminPool != nil && !s.supportsLarge() {
+			writeNoStoreError(w, "File exceeds 2 GB bot limit and no user session is active on this node.", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -446,6 +450,11 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 	w.Header().Set("X-TgDirl-Routed", target)
 	http.Redirect(w, r, dest, http.StatusTemporaryRedirect)
 	return true
+}
+
+func writeNoStoreError(w http.ResponseWriter, msg string, status int) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, msg, status)
 }
 
 func isPreviewCrawler(ua string) bool {

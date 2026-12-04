@@ -256,6 +256,37 @@ func (p *Pool) Primary() *Worker {
 	return p.primary
 }
 
+// MetaCandidates returns connected healthy workers ordered for LOG_CHANNEL resolution:
+// primary bot first, followed by other healthy bot workers, then healthy user workers.
+func (p *Pool) MetaCandidates() []*Worker {
+	p.mu.RLock()
+	primary := p.primary
+	bots := append([]*Worker(nil), p.botWorkers...)
+	users := append([]*Worker(nil), p.usrWorkers...)
+	p.mu.RUnlock()
+
+	seen := make(map[string]struct{}, len(bots)+len(users)+1)
+	out := make([]*Worker, 0, len(bots)+len(users)+1)
+	add := func(w *Worker) {
+		if w == nil || !w.healthy.Load() {
+			return
+		}
+		if _, ok := seen[w.ID]; ok {
+			return
+		}
+		seen[w.ID] = struct{}{}
+		out = append(out, w)
+	}
+	add(primary)
+	for _, w := range bots {
+		add(w)
+	}
+	for _, w := range users {
+		add(w)
+	}
+	return out
+}
+
 // WorkerByID looks up a connected worker by its ID.
 func (p *Pool) WorkerByID(id string) (*Worker, bool) {
 	p.mu.RLock()

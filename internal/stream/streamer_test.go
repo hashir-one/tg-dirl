@@ -29,6 +29,7 @@ type mockChunkFetcher struct {
 	floodTriggered bool
 	cooldowns      map[string]time.Duration
 	refreshes      atomic.Int32
+	failMetaWorker string
 }
 
 func deterministicByte(offset int64) byte {
@@ -87,7 +88,10 @@ func (m *mockChunkFetcher) FetchChunk(_ context.Context, workerID string, meta *
 	return int(n), nil
 }
 
-func (m *mockChunkFetcher) MetaForWorker(_ context.Context, msgID int, _ string) (*tginternal.FileMeta, error) {
+func (m *mockChunkFetcher) MetaForWorker(_ context.Context, msgID int, workerID string) (*tginternal.FileMeta, error) {
+	if m.failMetaWorker != "" && workerID == m.failMetaWorker {
+		return nil, tginternal.ErrMessageNotFound
+	}
 	return &tginternal.FileMeta{
 		MsgID:    msgID,
 		Size:     m.fileSize,
@@ -192,5 +196,35 @@ func TestStreamRangeEOFPartialChunkAndRecovery(t *testing.T) {
 	}
 	if fetcher.cooldowns["user-1"] != 10*time.Second {
 		t.Fatalf("expected user-1 cooldown 10s after FLOOD_WAIT, got %v", fetcher.cooldowns["user-1"])
+	}
+}
+
+func TestStreamRangeMetaFailoverToUserWorker(t *testing.T) {
+	const totalSize int64 = ChunkSize + 1234
+	fetcher := &mockChunkFetcher{
+		fileSize:       totalSize,
+		failFileRefOn:  -1,
+		floodWaitOn:    -1,
+		failMetaWorker: "user-1",
+	}
+	cfg := &config.Config{
+		StreamPrefetchChunks: 2,
+		ChunkCacheMB:         4,
+	}
+	s := NewStreamer(cfg, zap.NewNop(), fetcher)
+
+	var out bytes.Buffer
+	written, err := s.StreamRange(context.Background(), &out, &tginternal.FileMeta{
+		MsgID: 303,
+		Size:  totalSize,
+	}, 0, totalSize-1)
+	if err != nil {
+		t.Fatalf("expected failover when MetaForWorker fails on user-1, got err=%v", err)
+	}
+	if written != totalSize || !bytes.Equal(out.Bytes(), expectedSlice(0, totalSize-1)) {
+		t.Fatalf("failover streamed wrong payload: written=%d want=%d", written, totalSize)
+	}
+	if fetcher.cooldowns["user-1"] != 30*time.Second {
+		t.Fatalf("expected user-1 cooldown 30s after meta failure, got %v", fetcher.cooldowns["user-1"])
 	}
 }

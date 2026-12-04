@@ -24,23 +24,23 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	msgID, err := s.signer.Verify(token)
 	if err != nil {
 		if errors.Is(err, tgcrypto.ErrExpiredToken) {
-			http.Error(w, "Watch link has expired.", http.StatusGone)
+			writeNoStoreError(w, "Watch link has expired.", http.StatusGone)
 			return
 		}
-		http.Error(w, "Invalid watch link.", http.StatusForbidden)
+		writeNoStoreError(w, "Invalid watch link.", http.StatusForbidden)
 		return
 	}
 
 	meta, err := s.metaLookup.Get(r.Context(), msgID)
 	if err != nil {
 		if errors.Is(err, tginternal.ErrMessageNotFound) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
-			http.Error(w, "File not found or deleted.", http.StatusNotFound)
+			writeNoStoreError(w, "File not found or deleted.", http.StatusNotFound)
 			return
 		}
 		if errors.Is(err, context.Canceled) {
 			return
 		}
-		http.Error(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
+		writeNoStoreError(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
 		return
 	}
 

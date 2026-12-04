@@ -145,3 +145,34 @@ func TestWebLoginManagerValidationAndChannelAuth(t *testing.T) {
 		t.Fatalf("expected need_password prompt, got %+v", st)
 	}
 }
+
+func TestMediaResolverGetFallbackToCachedUserWorker(t *testing.T) {
+	bot1 := &Worker{ID: "bot-primary", Kind: WorkerBot}
+	bot1.healthy.Store(true)
+	usr1 := &Worker{ID: "user-1", Kind: WorkerUser}
+	usr1.healthy.Store(true)
+
+	pool := &Pool{
+		primary:    bot1,
+		botWorkers: []*Worker{bot1},
+		usrWorkers: []*Worker{usr1},
+	}
+
+	mr := NewMediaResolver(pool)
+	want := &FileMeta{
+		MsgID:    145,
+		FileName: "movie.mkv",
+		Size:     2979892726,
+		MimeType: "video/x-matroska",
+	}
+	// Primary bot cache miss; user-1 holds cached metadata (e.g. after supergroup fallback).
+	mr.PrimeForWorker(want, "user-1")
+
+	got, err := mr.Get(context.Background(), 145)
+	if err != nil {
+		t.Fatalf("MediaResolver.Get failed: %v", err)
+	}
+	if got.FileName != want.FileName || got.Size != want.Size {
+		t.Fatalf("unexpected FileMeta: %+v", got)
+	}
+}

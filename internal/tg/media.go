@@ -97,16 +97,44 @@ func (r *MediaResolver) Invalidate(msgID int, workerID string) {
 	r.mu.Unlock()
 }
 
-// Get returns FileMeta for HTTP headers / routing using the primary bot.
+// Get returns FileMeta for HTTP headers / routing using any available healthy worker,
+// checking all cached candidates before issuing RPCs and falling back across bot/user workers
+// if the primary bot cannot read another bot's message (e.g. inside a Telegram supergroup).
 func (r *MediaResolver) Get(ctx context.Context, msgID int) (*FileMeta, error) {
 	if msgID <= 0 {
 		return nil, ErrMessageNotFound
 	}
-	primary := r.pool.Primary()
-	if primary == nil {
-		return nil, errors.New("primary bot not initialized")
+	candidates := r.pool.MetaCandidates()
+	if len(candidates) == 0 {
+		return nil, errors.New("no healthy workers initialized")
 	}
-	return r.GetForWorker(ctx, msgID, primary)
+
+	now := time.Now()
+	r.mu.Lock()
+	for _, w := range candidates {
+		key := metaCacheKey{MsgID: msgID, WorkerID: w.ID}
+		if entry, ok := r.cache.Get(key); ok && now.Before(entry.expiresAt) {
+			r.mu.Unlock()
+			return entry.meta, nil
+		}
+	}
+	r.mu.Unlock()
+
+	var lastErr error
+	for _, w := range candidates {
+		meta, err := r.GetForWorker(ctx, msgID, w)
+		if err == nil {
+			return meta, nil
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, ErrUnsupportedMedia) {
+			return nil, err
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, ErrMessageNotFound
 }
 
 // GetForWorker returns cached FileMeta scoped to worker or queries LOG_CHANNEL via that worker.

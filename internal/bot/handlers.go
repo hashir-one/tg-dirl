@@ -467,7 +467,8 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 	}
 
 	threshold := h.cfg.GetLargeFileThreshold()
-	if meta.Size > threshold && !h.pool.HasUserWorkers() {
+	hasRemoteLarge := h.nodes != nil && len(h.nodes.HealthyMirrors(meta.Size, threshold)) > 0
+	if meta.Size > threshold && !h.pool.HasUserWorkers() && !hasRemoteLarge {
 		return nil, fmt.Sprintf("%s exceeds 2 GB bot limit without user session", meta.FileName), nil
 	}
 
