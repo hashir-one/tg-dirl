@@ -260,6 +260,29 @@ func (np *NodePool) PickRedirectTarget(fileSize, largeThreshold int64, includeSe
 	return tied[idx].URL, true
 }
 
+// PickSplitTarget distributes individual HTTP Range segment requests across all
+// healthy eligible workers (and self when includeSelf is true) in strict round-robin
+// order so bursty multi-thread downloaders (FDM/IDM) split evenly across nodes.
+func (np *NodePool) PickSplitTarget(fileSize, largeThreshold int64, includeSelf bool) (string, bool) {
+	if np == nil {
+		return "", false
+	}
+	needLarge := largeThreshold > 0 && fileSize > largeThreshold
+	eligible := np.eligibleSorted(needLarge)
+	if len(eligible) == 0 {
+		return "", false
+	}
+	total := len(eligible)
+	if includeSelf {
+		total++
+	}
+	idx := int(np.rrCursor.Add(1) % uint64(total))
+	if idx >= len(eligible) {
+		return "", false
+	}
+	return eligible[idx].URL, true
+}
+
 func (np *NodePool) eligibleSorted(needLarge bool) []RemoteNodeStatus {
 	np.mu.RLock()
 	out := make([]RemoteNodeStatus, 0, len(np.order))

@@ -599,13 +599,16 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 		styling.Plain("\nType: "), styling.Code(res.Meta.MimeType),
 		styling.Plain("\nEngine: "), styling.Plain(res.TierLabel),
 		styling.Plain("\n\nDownload (IDM / FDM):\n"), styling.Code(res.DownloadURL),
-		styling.Plain("\n\nDirect Stream (VLC / MX):\n"), styling.Code(res.StreamURL),
 	}
+	if h.cfg.GetWorkerRoutingMode() == "split" && res.MetaURL != "" {
+		textOpts = append(textOpts, styling.Italic("\n(Multi-server split active: paste the Download link above directly in FDM/IDM — do NOT paste .metalink in FDM 6)"))
+	}
+	textOpts = append(textOpts, styling.Plain("\n\nDirect Stream (VLC / MX):\n"), styling.Code(res.StreamURL))
 	if h.cfg.WatchPlayerEnabled() {
 		textOpts = append(textOpts, styling.Plain("\n\nWatch Online:\n"), styling.Code(res.WatchURL))
 	}
 	if res.MetaURL != "" {
-		textOpts = append(textOpts, styling.Plain("\n\nFDM Split (.metalink):\n"), styling.Code(res.MetaURL))
+		textOpts = append(textOpts, styling.Plain("\n\nMetalink (Aria2 / Motrix / FDM 3.x):\n"), styling.Code(res.MetaURL))
 	}
 	if len(res.MirrorDownloadURLs) > 0 {
 		textOpts = append(textOpts, styling.Plain("\n\nFast Worker Mirrors (Aria2 / IDM):"))
@@ -638,7 +641,7 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 			)
 		}
 		if res.MetaURL != "" && strings.HasPrefix(res.MetaURL, "https://") {
-			rows = append(rows, markup.InlineButtonRow(markup.URL("FDM Split (.metalink)", res.MetaURL)))
+			rows = append(rows, markup.InlineButtonRow(markup.URL("Metalink (Aria2 / Motrix)", res.MetaURL)))
 		}
 		var mirrorBtns []tg.KeyboardInlineButton
 		for idx, mu := range res.MirrorDownloadURLs {

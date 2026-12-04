@@ -421,19 +421,23 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 		return false
 	}
 	mode := s.cfg.GetWorkerRoutingMode()
+	var target string
+	var ok bool
+	includeSelf := s.cfg.GetWorkerIncludeSelf()
+	threshold := s.cfg.GetLargeFileThreshold()
 	switch mode {
 	case "redirect":
+		target, ok = s.nodes.PickRedirectTarget(meta.Size, threshold, includeSelf, s.activeStreams.Load())
 	case "split":
 		// Keep HEAD and initial un-ranged GET local so FDM keeps the main host URL
 		// while explicit Range segments distribute round-robin across eligible workers.
 		if !allowSplit || r.Method != http.MethodGet || strings.TrimSpace(r.Header.Get("Range")) == "" {
 			return false
 		}
+		target, ok = s.nodes.PickSplitTarget(meta.Size, threshold, includeSelf)
 	default:
 		return false
 	}
-
-	target, ok := s.nodes.PickRedirectTarget(meta.Size, s.cfg.GetLargeFileThreshold(), s.cfg.GetWorkerIncludeSelf(), s.activeStreams.Load())
 	if !ok {
 		return false
 	}

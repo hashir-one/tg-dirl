@@ -92,6 +92,25 @@ func TestNodePoolLeastLoadedAndLoopGuard(t *testing.T) {
 	if !ok || targetLarge != "https://worker-a.example" {
 		t.Fatalf("expected large-capable worker-a, got %q ok=%v", targetLarge, ok)
 	}
+
+	// PickSplitTarget must distribute evenly round-robin across eligible nodes + self.
+	np.mu.Lock()
+	b := np.statuses["https://worker-b.example"]
+	b.SupportsLarge = true
+	np.statuses["https://worker-b.example"] = b
+	np.mu.Unlock()
+
+	counts := map[string]int{}
+	for i := 0; i < 9; i++ {
+		tgt, picked := np.PickSplitTarget(5000, 2000, true)
+		if !picked {
+			tgt = "self"
+		}
+		counts[tgt]++
+	}
+	if counts["https://worker-a.example"] != 3 || counts["https://worker-b.example"] != 3 || counts["self"] != 3 {
+		t.Fatalf("expected 3/3/3 round-robin split, got %+v", counts)
+	}
 }
 
 func TestKeepAlivePingerSweep(t *testing.T) {
