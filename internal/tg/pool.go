@@ -51,6 +51,7 @@ type Worker struct {
 
 	activeStreams atomic.Int64
 	cooldownUntil atomic.Int64
+	floodUntil    atomic.Int64
 	healthy       atomic.Bool
 	isPremium     atomic.Bool
 }
@@ -63,20 +64,58 @@ func (w *Worker) IsHealthy(now time.Time) bool {
 	return now.UnixNano() >= w.cooldownUntil.Load()
 }
 
-// MarkCooldown temporarily sidelines the worker for d after a FLOOD_WAIT or transient fault.
-func (w *Worker) MarkCooldown(d time.Duration) {
-	if d <= 0 {
+func advanceAtomicDeadline(target *atomic.Int64, d time.Duration) {
+	if d <= 0 || target == nil {
 		return
 	}
 	until := time.Now().Add(d).UnixNano()
 	for {
-		cur := w.cooldownUntil.Load()
+		cur := target.Load()
 		if cur >= until {
 			return
 		}
-		if w.cooldownUntil.CompareAndSwap(cur, until) {
+		if target.CompareAndSwap(cur, until) {
 			return
 		}
+	}
+}
+
+// MarkCooldown temporarily sidelines the worker for d after a FLOOD_WAIT or transient fault.
+func (w *Worker) MarkCooldown(d time.Duration) {
+	if w == nil {
+		return
+	}
+	advanceAtomicDeadline(&w.cooldownUntil, d)
+}
+
+// NoteFloodWait paces all concurrent chunk goroutines sharing this worker until d elapses.
+func (w *Worker) NoteFloodWait(d time.Duration) {
+	if w == nil {
+		return
+	}
+	advanceAtomicDeadline(&w.floodUntil, d)
+}
+
+// WaitFlood pauses briefly if another goroutine on this worker recently observed FLOOD_WAIT.
+func (w *Worker) WaitFlood(ctx context.Context) error {
+	if w == nil {
+		return nil
+	}
+	until := w.floodUntil.Load()
+	if until <= 0 {
+		return nil
+	}
+	remaining := time.Until(time.Unix(0, until))
+	if remaining <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

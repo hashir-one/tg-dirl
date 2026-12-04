@@ -241,11 +241,11 @@ func TestStreamRangeFloodWaitSleepsInlineWhenAlternateCannotResolveMeta(t *testi
 		StreamPrefetchChunks: 2,
 		ChunkCacheMB:         0,
 	}
-	s := NewStreamer(cfg, zap.NewNop(), fetcher)
 
-	// Override FloodWait mock error on chunk 1 to 1s via custom wrapper so test runs quickly.
-	wrapped := &flood1sFetcher{mockChunkFetcher: fetcher}
-	s = NewStreamer(cfg, zap.NewNop(), wrapped)
+	// 4 consecutive FLOOD_PREMIUM_WAIT_0 waits (mapped to 500ms each) would have crashed with floodSleeps < 3;
+	// verify repeated short flood waits + NoteFloodWait pacing deliver 100% of bytes cleanly.
+	wrapped := &floodMultiFetcher{mockChunkFetcher: fetcher, failCount: 4}
+	s := NewStreamer(cfg, zap.NewNop(), wrapped)
 
 	var out bytes.Buffer
 	written, err := s.StreamRange(context.Background(), &out, &tginternal.FileMeta{
@@ -253,26 +253,35 @@ func TestStreamRangeFloodWaitSleepsInlineWhenAlternateCannotResolveMeta(t *testi
 		Size:  totalSize,
 	}, 0, totalSize-1)
 	if err != nil {
-		t.Fatalf("expected inline sleep on user-1 when alternate user-2 cannot resolve meta, got %v", err)
+		t.Fatalf("expected inline sleep on user-1 to survive 4 consecutive FLOOD_PREMIUM_WAITs, got %v", err)
 	}
 	if written != totalSize || !bytes.Equal(out.Bytes(), expectedSlice(0, totalSize-1)) {
 		t.Fatalf("bytes mismatch: written=%d want=%d", written, totalSize)
 	}
-	if fetcher.cooldowns["user-2"] != 30*time.Second {
-		t.Fatalf("expected broken failover target user-2 cooled down 30s, got %v", fetcher.cooldowns["user-2"])
+	if !wrapped.notedFlood {
+		t.Fatalf("expected NoteFloodWait to pace worker across chunk goroutines")
 	}
 }
 
-type flood1sFetcher struct {
+type floodMultiFetcher struct {
 	*mockChunkFetcher
+	hits       int
+	failCount  int
+	notedFlood bool
 }
 
-func (f *flood1sFetcher) FetchChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, chunkIdx int64, dst []byte) (int, error) {
+func (f *floodMultiFetcher) NoteFloodWait(_ string, _ time.Duration) {
 	f.mu.Lock()
-	if f.floodWaitOn >= 0 && chunkIdx == f.floodWaitOn && !f.floodTriggered && workerID == "user-1" {
-		f.floodTriggered = true
+	f.notedFlood = true
+	f.mu.Unlock()
+}
+
+func (f *floodMultiFetcher) FetchChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, chunkIdx int64, dst []byte) (int, error) {
+	f.mu.Lock()
+	if f.floodWaitOn >= 0 && chunkIdx == f.floodWaitOn && f.hits < f.failCount && workerID == "user-1" {
+		f.hits++
 		f.mu.Unlock()
-		return 0, tgerr.New(420, "FLOOD_WAIT_1")
+		return 0, tgerr.New(420, "FLOOD_PREMIUM_WAIT_0")
 	}
 	f.mu.Unlock()
 	return f.mockChunkFetcher.FetchChunk(ctx, workerID, meta, chunkIdx, dst)

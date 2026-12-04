@@ -176,3 +176,16 @@ func TestMediaResolverGetFallbackToCachedUserWorker(t *testing.T) {
 		t.Fatalf("unexpected FileMeta: %+v", got)
 	}
 }
+
+func TestWorkerFloodWaitPacing(t *testing.T) {
+	w := &Worker{ID: "user-1", Kind: WorkerUser}
+	w.NoteFloodWait(120 * time.Millisecond)
+
+	start := time.Now()
+	if err := w.WaitFlood(context.Background()); err != nil {
+		t.Fatalf("WaitFlood returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 90*time.Millisecond {
+		t.Fatalf("expected WaitFlood to wait near 120ms, got %v", elapsed)
+	}
+}

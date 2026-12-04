@@ -21,10 +21,16 @@ import (
 )
 
 const (
-	writeBufferSize   = 256 * 1024
-	maxChunkRetries   = 6
-	maxInlineFloodSec = 20 * time.Second
+	writeBufferSize       = 256 * 1024
+	maxChunkRetries       = 8
+	maxFloodSleepsChunk   = 15
+	maxInlineFloodSec     = 30 * time.Second
+	minFailoverFloodWait  = 4 * time.Second
 )
+
+type workerFloodPacer interface {
+	NoteFloodWait(workerID string, d time.Duration)
+}
 
 // ChunkFetcher retrieves an aligned 1 MiB Telegram file chunk starting at chunkIdx * ChunkSize.
 type ChunkFetcher interface {
@@ -94,6 +100,12 @@ func (f *TelegramFetcher) MarkWorkerCooldown(workerID string, d time.Duration) {
 	}
 }
 
+func (f *TelegramFetcher) NoteFloodWait(workerID string, d time.Duration) {
+	if w, ok := f.getWorker(workerID); ok {
+		w.NoteFloodWait(d)
+	}
+}
+
 func (f *TelegramFetcher) RefreshMeta(ctx context.Context, msgID int, workerID string) (*tginternal.FileMeta, error) {
 	w, ok := f.getWorker(workerID)
 	if !ok {
@@ -106,6 +118,9 @@ func (f *TelegramFetcher) FetchChunk(ctx context.Context, workerID string, meta 
 	w, ok := f.getWorker(workerID)
 	if !ok {
 		return 0, tginternal.ErrNoHealthyWorker
+	}
+	if err := w.WaitFlood(ctx); err != nil {
+		return 0, err
 	}
 	if err := w.InflightSem.Acquire(ctx, 1); err != nil {
 		return 0, err
@@ -567,22 +582,32 @@ func (s *Streamer) fetchChunkWithRetry(
 			s.log.Warn("Failed to refresh file_reference", zap.Int("msg_id", curMeta.MsgID), zap.String("worker", workerID), zap.Error(rErr))
 		}
 
-		// Handle FLOOD_WAIT by rotating only to a worker that can actually resolve msgID,
-		// otherwise sleeping inline on the active worker when wait <= maxInlineFloodSec.
+		// Handle FLOOD_WAIT / FLOOD_PREMIUM_WAIT cleanly:
+		// 1) Coordinate worker-wide pacing across all concurrent chunk goroutines so they don't stampede.
+		// 2) Rotate to another verified worker only for larger waits (>= 4s); sleep short waits inline.
 		if waitDur, isFlood := tgerr.AsFloodWait(err); isFlood {
-			if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.MsgID, workerID, waitDur); ok {
-				s.log.Warn("Worker hit FLOOD_WAIT; failed over chunk",
-					zap.String("from_worker", workerID),
-					zap.String("to_worker", nextID),
-					zap.Duration("wait", waitDur),
-				)
-				mh.set(nextMeta)
-				continue
+			if waitDur <= 0 {
+				waitDur = 500 * time.Millisecond
 			}
-			if waitDur <= maxInlineFloodSec && floodSleeps < 3 {
+			if waitDur >= minFailoverFloodWait {
+				if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.MsgID, workerID, waitDur); ok {
+					s.log.Warn("Worker hit FLOOD_WAIT; failed over chunk",
+						zap.String("from_worker", workerID),
+						zap.String("to_worker", nextID),
+						zap.Duration("wait", waitDur),
+					)
+					mh.set(nextMeta)
+					continue
+				}
+			}
+			if waitDur <= maxInlineFloodSec && floodSleeps < maxFloodSleepsChunk {
 				floodSleeps++
 				attempt-- // Don't exhaust normal retry budget on short inline FLOOD_WAIT sleeps.
-				timer := time.NewTimer(waitDur)
+				jitter := time.Duration(chunkIdx%5)*60*time.Millisecond + 250*time.Millisecond
+				if pacer, ok := s.fetcher.(workerFloodPacer); ok {
+					pacer.NoteFloodWait(workerID, waitDur+250*time.Millisecond)
+				}
+				timer := time.NewTimer(waitDur + jitter)
 				select {
 				case <-timer.C:
 					continue
