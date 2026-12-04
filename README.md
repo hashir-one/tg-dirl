@@ -63,6 +63,7 @@ Scale `<= 2 GB` bandwidth across extra free Koyeb containers or VPS nodes withou
    - **`WORKER_NODES=https://worker1.koyeb.app,https://worker2.koyeb.app`**
    - **`WORKER_ROUTING_MODE=mirror`** (adds mirror links + FDM `.metalink`), **`split`** (keeps `HEAD`/probe local and distributes `Range` requests across workers + `.metalink`), or **`redirect`** (health-checked `307` least-loaded balancing across online workers; `> 2 GB` files automatically stay pinned on servers with `USER_SESSION_STRING`)
    - **`WORKER_INCLUDE_SELF=false`** (set `true` to include main server in redirect/split pool)
+   - **Built-In Keep-Alive (`KEEPALIVE_ENABLED=true`):** Automatically enabled on `BOT_MODE=full` to ping your `WORKER_NODES` (`GET /` every `KEEPALIVE_INTERVAL_SEC=240`s) so Koyeb/Render free instances stay awake without UptimeRobot. View status or add extra `KEEPALIVE_URLS` live in `/admin` → **Workers / Settings**.
    - **Web OTP User Session Sign-In:** Use `/admin` → **Workers** (or click **`Open Admin`** next to any worker node) to sign a new `USER_SESSION_STRING` via Telegram OTP without SSH and attach it live for `> 2 GB` multi-node splitting.
 
 ### 5. Local Docker Compose

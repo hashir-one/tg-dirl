@@ -55,6 +55,7 @@ type Server struct {
 	adminPool AdminPool
 	cacheCtrl CacheController
 	nodes     *state.NodePool
+	keepAlive *state.KeepAlivePinger
 	loginLim  *loginLimiter
 	webLogin  *tginternal.WebLoginManager
 	webLoginOnce sync.Once
@@ -126,6 +127,7 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /admin/api/workers/ping", s.requireAdmin(s.handleAdminPingWorkers))
 	mux.HandleFunc("POST /admin/api/workers/{id}/clear-cooldown", s.requireAdmin(s.handleAdminClearCooldown))
 	mux.HandleFunc("POST /admin/api/remote-workers/probe", s.requireAdmin(s.handleAdminProbeRemoteWorkers))
+	mux.HandleFunc("POST /admin/api/keepalive/ping", s.requireAdmin(s.handleAdminPingKeepAlive))
 	mux.HandleFunc("GET /admin/api/remote-workers/sso", s.requireAdmin(s.handleAdminRemoteWorkerSSO))
 	mux.HandleFunc("POST /admin/api/session-login/start", s.requireAdmin(s.handleAdminSessionLoginStart))
 	mux.HandleFunc("POST /admin/api/session-login/verify", s.requireAdmin(s.handleAdminSessionLoginVerify))

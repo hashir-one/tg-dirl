@@ -40,9 +40,13 @@ type RuntimeSettings struct {
 	EnableWatchPlayer    bool     `json:"enable_watch_player"`
 	EnableBatchLinks     bool     `json:"enable_batch_links"`
 	MaintenanceMode      bool     `json:"maintenance_mode"`
-	WorkerNodes          []string `json:"worker_nodes"`
-	WorkerRoutingMode    string   `json:"worker_routing_mode"`
-	WorkerIncludeSelf    bool     `json:"worker_include_self"`
+	WorkerNodes             []string `json:"worker_nodes"`
+	WorkerRoutingMode       string   `json:"worker_routing_mode"`
+	WorkerIncludeSelf       bool     `json:"worker_include_self"`
+	KeepAliveEnabled        bool     `json:"keepalive_enabled"`
+	KeepAliveIntervalSec    int      `json:"keepalive_interval_sec"`
+	KeepAliveIncludeWorkers bool     `json:"keepalive_include_workers"`
+	KeepAliveURLs           []string `json:"keepalive_urls"`
 }
 
 // RuntimePatch updates any non-nil runtime field atomically.
@@ -65,10 +69,14 @@ type RuntimePatch struct {
 	EnableWatchPlayer    *bool     `json:"enable_watch_player,omitempty"`
 	EnableBatchLinks     *bool     `json:"enable_batch_links,omitempty"`
 	MaintenanceMode      *bool     `json:"maintenance_mode,omitempty"`
-	WorkerNodes          *[]string `json:"worker_nodes,omitempty"`
-	WorkerRoutingMode    *string   `json:"worker_routing_mode,omitempty"`
-	WorkerIncludeSelf    *bool     `json:"worker_include_self,omitempty"`
-	AdminUser            *string   `json:"admin_user,omitempty"`
+	WorkerNodes             *[]string `json:"worker_nodes,omitempty"`
+	WorkerRoutingMode       *string   `json:"worker_routing_mode,omitempty"`
+	WorkerIncludeSelf       *bool     `json:"worker_include_self,omitempty"`
+	KeepAliveEnabled        *bool     `json:"keepalive_enabled,omitempty"`
+	KeepAliveIntervalSec    *int      `json:"keepalive_interval_sec,omitempty"`
+	KeepAliveIncludeWorkers *bool     `json:"keepalive_include_workers,omitempty"`
+	KeepAliveURLs           *[]string `json:"keepalive_urls,omitempty"`
+	AdminUser               *string   `json:"admin_user,omitempty"`
 	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
 }
 
@@ -312,6 +320,14 @@ func (c *Config) applyRuntimeLocked(rt *RuntimeSettings) error {
 		return fmt.Errorf("invalid worker_routing_mode %q", rt.WorkerRoutingMode)
 	}
 	c.WorkerIncludeSelf = rt.WorkerIncludeSelf
+	if rt.KeepAliveIntervalSec >= 30 && rt.KeepAliveIntervalSec <= 3600 {
+		c.KeepAliveEnabled = rt.KeepAliveEnabled
+		c.KeepAliveIntervalSec = rt.KeepAliveIntervalSec
+		c.KeepAliveIncludeWorkers = rt.KeepAliveIncludeWorkers
+	}
+	if rt.KeepAliveURLs != nil {
+		c.KeepAliveURLs = NormalizeWorkerNodes(rt.KeepAliveURLs)
+	}
 	return nil
 }
 
@@ -346,10 +362,24 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		EnableWatchPlayer:    c.EnableWatchPlayer,
 		EnableBatchLinks:     c.EnableBatchLinks,
 		MaintenanceMode:      c.MaintenanceMode,
-		WorkerNodes:          cloneStringSlice(c.WorkerNodes),
-		WorkerRoutingMode:    c.effectiveWorkerRoutingLocked(),
-		WorkerIncludeSelf:    c.WorkerIncludeSelf,
+		WorkerNodes:             cloneStringSlice(c.WorkerNodes),
+		WorkerRoutingMode:       c.effectiveWorkerRoutingLocked(),
+		WorkerIncludeSelf:       c.WorkerIncludeSelf,
+		KeepAliveEnabled:        c.KeepAliveEnabled,
+		KeepAliveIntervalSec:    c.effectiveKeepAliveIntervalLocked(),
+		KeepAliveIncludeWorkers: c.KeepAliveIncludeWorkers,
+		KeepAliveURLs:           cloneStringSlice(c.KeepAliveURLs),
 	}
+}
+
+func (c *Config) effectiveKeepAliveIntervalLocked() int {
+	if c.KeepAliveIntervalSec < 30 {
+		return 240
+	}
+	if c.KeepAliveIntervalSec > 3600 {
+		return 3600
+	}
+	return c.KeepAliveIntervalSec
 }
 
 func (c *Config) effectiveWorkerRoutingLocked() string {
@@ -488,6 +518,21 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	}
 	if p.WorkerIncludeSelf != nil {
 		next.WorkerIncludeSelf = *p.WorkerIncludeSelf
+	}
+	if p.KeepAliveEnabled != nil {
+		next.KeepAliveEnabled = *p.KeepAliveEnabled
+	}
+	if p.KeepAliveIntervalSec != nil {
+		if *p.KeepAliveIntervalSec < 30 || *p.KeepAliveIntervalSec > 3600 {
+			return next, errors.New("keepalive_interval_sec must be between 30 and 3600")
+		}
+		next.KeepAliveIntervalSec = *p.KeepAliveIntervalSec
+	}
+	if p.KeepAliveIncludeWorkers != nil {
+		next.KeepAliveIncludeWorkers = *p.KeepAliveIncludeWorkers
+	}
+	if p.KeepAliveURLs != nil {
+		next.KeepAliveURLs = NormalizeWorkerNodes(*p.KeepAliveURLs)
 	}
 
 	if err := c.applyRuntimeLocked(&next); err != nil {
@@ -736,6 +781,36 @@ func (c *Config) GetWorkerIncludeSelf() bool {
 	return c.WorkerIncludeSelf
 }
 
+func (c *Config) GetKeepAliveConfig() (enabled bool, intervalSec int, includeWorkers bool, extraURLs []string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.KeepAliveEnabled, c.effectiveKeepAliveIntervalLocked(), c.KeepAliveIncludeWorkers, cloneStringSlice(c.KeepAliveURLs)
+}
+
+// GetKeepAliveTargets returns the effective, deduplicated list of external URLs
+// the keep-alive pinger should ping on schedule.
+func (c *Config) GetKeepAliveTargets() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	self := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	raw := make([]string, 0, len(c.KeepAliveURLs)+len(c.WorkerNodes))
+	if c.KeepAliveIncludeWorkers {
+		raw = append(raw, c.WorkerNodes...)
+	}
+	raw = append(raw, c.KeepAliveURLs...)
+	normalized := NormalizeWorkerNodes(raw)
+	if self == "" {
+		return normalized
+	}
+	out := make([]string, 0, len(normalized))
+	for _, u := range normalized {
+		if !strings.EqualFold(u, self) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
 // AddPersistedUserSession stores an extra OTP-generated USER_SESSION_STRING in settings.json
 // and appends it to UserSessionStrings safely.
 func (c *Config) AddPersistedUserSession(sess string) error {
@@ -900,6 +975,10 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "WORKER_NODES=%s\n", strings.Join(rt.WorkerNodes, ","))
 	fmt.Fprintf(&sb, "WORKER_ROUTING_MODE=%s\n", rt.WorkerRoutingMode)
 	fmt.Fprintf(&sb, "WORKER_INCLUDE_SELF=%t\n", rt.WorkerIncludeSelf)
+	fmt.Fprintf(&sb, "KEEPALIVE_ENABLED=%t\n", rt.KeepAliveEnabled)
+	fmt.Fprintf(&sb, "KEEPALIVE_INTERVAL_SEC=%d\n", rt.KeepAliveIntervalSec)
+	fmt.Fprintf(&sb, "KEEPALIVE_INCLUDE_WORKERS=%t\n", rt.KeepAliveIncludeWorkers)
+	fmt.Fprintf(&sb, "KEEPALIVE_URLS=%s\n", strings.Join(rt.KeepAliveURLs, ","))
 	return sb.String()
 }
 

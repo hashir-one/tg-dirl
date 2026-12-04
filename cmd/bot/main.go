@@ -130,6 +130,8 @@ func runServer(envPath string) error {
 
 	st := state.NewStore(cfg.DataDir, logSink)
 	nodePool := state.NewNodePool(cfg.GetBaseURL, cfg.GetWorkerNodes())
+	kaEnabled, kaInterval, _, _ := cfg.GetKeepAliveConfig()
+	keepAlive := state.NewKeepAlivePinger(kaEnabled, kaInterval, cfg.GetKeepAliveTargets(), log)
 	signer := tgcrypto.NewSigner(cfg.SecretKey)
 	dispatcher := tg.NewUpdateDispatcher()
 	pool := tginternal.NewPool(cfg, log, dispatcher)
@@ -140,6 +142,8 @@ func runServer(envPath string) error {
 
 	httpSrv := server.NewServer(cfg, log, signer, resolver, streamer, pool.Ready)
 	httpSrv.AttachAdmin(st, pool, streamer, nodePool)
+	httpSrv.AttachKeepAlive(keepAlive)
+	keepAlive.Start(ctx)
 	if cfg.IsWorkerMode() {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
 	} else {

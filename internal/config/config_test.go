@@ -119,3 +119,53 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 		t.Fatalf("persisted extra user session missing on reload: %v", cfgWorkerReload.UserSessionStrings)
 	}
 }
+
+func TestKeepAliveDefaultsPatchAndLegacySettingsMigration(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DATA_DIR", tmpDir)
+	t.Setenv("API_ID", "123456")
+	t.Setenv("API_HASH", "test-api-hash")
+	t.Setenv("BOT_TOKEN", "123:testbot")
+	t.Setenv("LOG_CHANNEL", "-1001234567890")
+	t.Setenv("BOT_MODE", "full")
+	t.Setenv("BASE_URL", "https://main.example")
+	t.Setenv("WORKER_NODES", "https://w1.example/,https://main.example")
+	t.Setenv("KEEPALIVE_URLS", "https://extra.example/health,https://w1.example")
+
+	// Simulate an older persisted settings.json with keepalive_* fields absent (0 / false).
+	legacy := `{"version":1,"runtime":{"base_url":"https://main.example","worker_nodes":["https://w1.example"],"worker_routing_mode":"mirror"}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	enabled, interval, includeWorkers, extra := cfg.GetKeepAliveConfig()
+	if !enabled || interval != 240 || !includeWorkers || len(extra) != 2 {
+		t.Fatalf("expected migrated keep-alive defaults, got enabled=%v interval=%d includeWorkers=%v extra=%v", enabled, interval, includeWorkers, extra)
+	}
+	targets := cfg.GetKeepAliveTargets()
+	if len(targets) != 2 || targets[0] != "https://w1.example" || targets[1] != "https://extra.example/health" {
+		t.Fatalf("unexpected deduped keep-alive targets: %v", targets)
+	}
+
+	dis := false
+	newInterval := 120
+	if _, err := cfg.ApplyRuntimePatch(RuntimePatch{
+		KeepAliveEnabled:     &dis,
+		KeepAliveIntervalSec: &newInterval,
+	}); err != nil {
+		t.Fatalf("ApplyRuntimePatch keep-alive failed: %v", err)
+	}
+
+	reloaded, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	en2, iv2, _, _ := reloaded.GetKeepAliveConfig()
+	if en2 || iv2 != 120 {
+		t.Fatalf("expected explicit disable + 120s to persist across restart, got enabled=%v interval=%d", en2, iv2)
+	}
+}

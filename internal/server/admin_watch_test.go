@@ -346,6 +346,11 @@ func TestDistributedWorkerRedirectAndSupportsLarge(t *testing.T) {
 
 func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 	w1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"service":"tg-dirl","ready":true}`))
+			return
+		}
 		if r.URL.Path == "/healthz" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","supports_large":false,"active_streams":0}`))
@@ -357,15 +362,18 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 
 	payload := []byte("0123456789abcdef")
 	cfg := &config.Config{
-		Port:                 "0",
-		BaseURL:              "https://main.example",
-		LargeFileThreshold:   1024,
-		MaxConcurrentStreams: 10,
-		MaxStreamsPerIP:      10,
-		WorkerRoutingMode:    "split",
-		WorkerNodes:          []string{w1.URL},
-		AdminUser:            "admin",
-		AdminPassword:        "pw123456",
+		Port:                    "0",
+		BaseURL:                 "https://main.example",
+		LargeFileThreshold:      1024,
+		MaxConcurrentStreams:    10,
+		MaxStreamsPerIP:         10,
+		WorkerRoutingMode:       "split",
+		WorkerNodes:             []string{w1.URL},
+		KeepAliveEnabled:        true,
+		KeepAliveIncludeWorkers: true,
+		KeepAliveIntervalSec:    240,
+		AdminUser:               "admin",
+		AdminPassword:           "pw123456",
 	}
 
 	nodes := state.NewNodePool(cfg.GetBaseURL, cfg.GetWorkerNodes())
@@ -462,5 +470,22 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 	_ = badSSORes.Body.Close()
 	if badSSORes.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for unconfigured SSO target, got %d", badSSORes.StatusCode)
+	}
+
+	// 5. Built-in Keep-Alive manual sweep via /admin/api/keepalive/ping.
+	ka := state.NewKeepAlivePinger(true, 240, cfg.GetKeepAliveTargets(), zap.NewNop())
+	srv.AttachKeepAlive(ka)
+	pingKAReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/admin/api/keepalive/ping", nil)
+	for _, c := range cookies {
+		pingKAReq.AddCookie(c)
+	}
+	pingKARes, err := ts.Client().Do(pingKAReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pingKARaw, _ := io.ReadAll(pingKARes.Body)
+	_ = pingKARes.Body.Close()
+	if pingKARes.StatusCode != http.StatusOK || !strings.Contains(string(pingKARaw), `"status_code":200`) {
+		t.Fatalf("expected 200 OK keepalive sweep against w1, got status=%d body=%s", pingKARes.StatusCode, string(pingKARaw))
 	}
 }

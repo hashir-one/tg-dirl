@@ -93,6 +93,11 @@ func (s *Server) AttachAdmin(st *state.Store, pool AdminPool, cacheCtrl CacheCon
 	}
 }
 
+// AttachKeepAlive attaches the background keep-alive pinger to Admin endpoints.
+func (s *Server) AttachKeepAlive(ka *state.KeepAlivePinger) {
+	s.keepAlive = ka
+}
+
 func (s *Server) handleAdminPage(w http.ResponseWriter, _ *http.Request) {
 	html, err := web.AdminHTML()
 	if err != nil {
@@ -234,6 +239,19 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
 		remoteNodes = []state.RemoteNodeStatus{}
 	}
 
+	var kaSnap state.KeepAliveSnapshot
+	if s.keepAlive != nil {
+		kaSnap = s.keepAlive.Snapshot()
+	} else {
+		kaEnabled, kaInterval, _, _ := s.cfg.GetKeepAliveConfig()
+		kaSnap = state.KeepAliveSnapshot{
+			Enabled:     kaEnabled,
+			IntervalSec: kaInterval,
+			Targets:     s.cfg.GetKeepAliveTargets(),
+			Statuses:    []state.KeepAliveStatus{},
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":                  s.isReady(),
 		"uptime_sec":             int64(time.Since(s.startedAt).Seconds()),
@@ -252,6 +270,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
 		"bandwidth_series": bwSeries,
 		"workers":          workers,
 		"remote_workers":   remoteNodes,
+		"keepalive":        kaSnap,
 		"active_ips":       activeIPs,
 		"cache": map[string]any{
 			"entries":     entries,
@@ -289,21 +308,12 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if s.cacheCtrl != nil {
-		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
-	}
-	if s.nodes != nil {
-		s.nodes.SetNodes(updated.WorkerNodes)
-		go func() {
-			pCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-			defer cancel()
-			s.nodes.ProbeAll(pCtx)
-		}()
-	}
+	s.syncRuntimeDeps(updated, true)
 	s.log.Info("Runtime settings updated via Admin Panel",
 		zap.String("routing", updated.UserSessionRouting),
 		zap.Int("prefetch", updated.StreamPrefetchChunks),
 		zap.Bool("maintenance", updated.MaintenanceMode),
+		zap.Bool("keepalive", updated.KeepAliveEnabled),
 	)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"runtime":    updated,
@@ -318,12 +328,7 @@ func (s *Server) handleAdminResetSettings(w http.ResponseWriter, _ *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if s.cacheCtrl != nil {
-		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
-	}
-	if s.nodes != nil {
-		s.nodes.SetNodes(updated.WorkerNodes)
-	}
+	s.syncRuntimeDeps(updated, false)
 	s.log.Info("Runtime settings reset to env defaults via Admin Panel")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"runtime":    updated,
@@ -341,6 +346,32 @@ func (s *Server) handleAdminPingWorkers(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"results": res})
 }
 
+func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool) {
+	if s.cacheCtrl != nil {
+		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
+	}
+	if s.nodes != nil {
+		s.nodes.SetNodes(updated.WorkerNodes)
+		if immediate {
+			go func() {
+				pCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+				defer cancel()
+				s.nodes.ProbeAll(pCtx)
+			}()
+		}
+	}
+	if s.keepAlive != nil {
+		s.keepAlive.Configure(updated.KeepAliveEnabled, updated.KeepAliveIntervalSec, s.cfg.GetKeepAliveTargets())
+		if immediate && updated.KeepAliveEnabled {
+			go func() {
+				kCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				s.keepAlive.PingNow(kCtx)
+			}()
+		}
+	}
+}
+
 func (s *Server) handleAdminProbeRemoteWorkers(w http.ResponseWriter, r *http.Request) {
 	if s.nodes == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"remote_workers": []any{}})
@@ -348,6 +379,19 @@ func (s *Server) handleAdminProbeRemoteWorkers(w http.ResponseWriter, r *http.Re
 	}
 	res := s.nodes.ProbeAll(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"remote_workers": res})
+}
+
+func (s *Server) handleAdminPingKeepAlive(w http.ResponseWriter, r *http.Request) {
+	if s.keepAlive == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"keepalive": state.KeepAliveSnapshot{Statuses: []state.KeepAliveStatus{}},
+		})
+		return
+	}
+	enabled, intervalSec, _, _ := s.cfg.GetKeepAliveConfig()
+	s.keepAlive.Configure(enabled, intervalSec, s.cfg.GetKeepAliveTargets())
+	s.keepAlive.PingNow(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"keepalive": s.keepAlive.Snapshot()})
 }
 
 func (s *Server) handleAdminRemoteWorkerSSO(w http.ResponseWriter, r *http.Request) {

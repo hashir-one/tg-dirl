@@ -73,8 +73,12 @@ type Config struct {
 	EnableBatchLinks           bool
 	MaintenanceMode            bool
 	WorkerNodes                []string
-	WorkerRoutingMode          string // "mirror" (default), "redirect", or "off"
+	WorkerRoutingMode          string // "mirror" (default), "redirect", "split", or "off"
 	WorkerIncludeSelf          bool
+	KeepAliveEnabled           bool
+	KeepAliveIntervalSec       int
+	KeepAliveIncludeWorkers    bool
+	KeepAliveURLs              []string
 
 	// Baseline snapshot captured from env/.env before settings.json overlay
 	envDefaults *RuntimeSettings
@@ -152,7 +156,11 @@ func Load(envFile string) (*Config, error) {
 		WorkerNodes:                NormalizeWorkerNodes(splitList(os.Getenv("WORKER_NODES"))),
 		WorkerRoutingMode:          strings.ToLower(getEnvDefault("WORKER_ROUTING_MODE", "mirror")),
 		WorkerIncludeSelf:          getEnvBool("WORKER_INCLUDE_SELF", false),
+		KeepAliveIntervalSec:       getEnvInt("KEEPALIVE_INTERVAL_SEC", 240),
+		KeepAliveIncludeWorkers:    getEnvBool("KEEPALIVE_INCLUDE_WORKERS", true),
+		KeepAliveURLs:              NormalizeWorkerNodes(splitList(os.Getenv("KEEPALIVE_URLS"))),
 	}
+	cfg.KeepAliveEnabled = getEnvBool("KEEPALIVE_ENABLED", !strings.EqualFold(cfg.BotMode, "worker"))
 
 	if rawID := strings.TrimSpace(os.Getenv("API_ID")); rawID != "" {
 		id, err := strconv.Atoi(rawID)
@@ -229,6 +237,11 @@ func Load(envFile string) (*Config, error) {
 	}
 	if cfg.MaxStreamsPerIP < 1 {
 		cfg.MaxStreamsPerIP = 1
+	}
+	if cfg.KeepAliveIntervalSec < 30 {
+		cfg.KeepAliveIntervalSec = 30
+	} else if cfg.KeepAliveIntervalSec > 3600 {
+		cfg.KeepAliveIntervalSec = 3600
 	}
 
 	cfg.AtomicLogLevel = zap.NewAtomicLevelAt(parseZapLevel(cfg.LogLevel))

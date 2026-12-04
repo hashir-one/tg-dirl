@@ -418,6 +418,31 @@
           </div>
 
           <div class="card" style="margin-bottom:14px;">
+            <div class="card-title"><span>Built-In Keep-Alive Pinger (UptimeRobot Replacement)</span></div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="toggle-row" style="margin-bottom:10px;">
+                  <span>Enable Automatic Keep-Alive Pinger</span>
+                  <input id="sKeepAliveEnabled" type="checkbox">
+                </label>
+                <label class="toggle-row">
+                  <span>Auto-ping all configured WORKER_NODES</span>
+                  <input id="sKeepAliveWorkers" type="checkbox">
+                </label>
+              </div>
+              <div class="field">
+                <label for="sKeepAliveInterval">Ping Interval (seconds)</label>
+                <input id="sKeepAliveInterval" class="input" type="number" min="30" max="3600" required>
+                <div class="hint">Default 240s (4m) sends an external GET / request so Koyeb/Render free instances stay awake.</div>
+              </div>
+              <div class="field">
+                <label for="sKeepAliveURLs">Extra Keep-Alive URLs (optional, comma/newline separated)</label>
+                <textarea id="sKeepAliveURLs" class="input mono" rows="2" placeholder="https://extra-worker.koyeb.app"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
             <div class="card-title"><span>Bot, Links &amp; Access Control</span></div>
             <div class="form-grid">
               <div class="field">
@@ -470,6 +495,31 @@
           </div>
 
           <div class="card" style="margin-bottom:14px;">
+            <div class="card-title"><span>Built-In Keep-Alive Pinger (UptimeRobot Replacement)</span></div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="toggle-row" style="margin-bottom:10px;">
+                  <span>Enable Automatic Keep-Alive Pinger</span>
+                  <input id="sKeepAliveEnabled" type="checkbox">
+                </label>
+                <label class="toggle-row">
+                  <span>Auto-ping all configured WORKER_NODES</span>
+                  <input id="sKeepAliveWorkers" type="checkbox">
+                </label>
+              </div>
+              <div class="field">
+                <label for="sKeepAliveInterval">Ping Interval (seconds)</label>
+                <input id="sKeepAliveInterval" class="input" type="number" min="30" max="3600" required>
+                <div class="hint">Default 240s (4m) sends an external GET / request so Koyeb/Render free instances stay awake.</div>
+              </div>
+              <div class="field">
+                <label for="sKeepAliveURLs">Extra Keep-Alive URLs (optional, comma/newline separated)</label>
+                <textarea id="sKeepAliveURLs" class="input mono" rows="2" placeholder="https://extra-worker.koyeb.app"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
             <div class="card-title"><span>Remote Worker Nodes (Distributed Offloading)</span></div>
             <div class="form-grid">
               <div class="field">
@@ -489,6 +539,31 @@
                   <span>Include Main Server in Redirect Pool</span>
                   <input id="sWorkerSelf" type="checkbox">
                 </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-title"><span>Built-In Keep-Alive Pinger (UptimeRobot Replacement)</span></div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="toggle-row" style="margin-bottom:10px;">
+                  <span>Enable Automatic Keep-Alive Pinger</span>
+                  <input id="sKeepAliveEnabled" type="checkbox">
+                </label>
+                <label class="toggle-row">
+                  <span>Auto-ping all configured WORKER_NODES</span>
+                  <input id="sKeepAliveWorkers" type="checkbox">
+                </label>
+              </div>
+              <div class="field">
+                <label for="sKeepAliveInterval">Ping Interval (seconds)</label>
+                <input id="sKeepAliveInterval" class="input" type="number" min="30" max="3600" required>
+                <div class="hint">Default 240s (4m) sends an external GET / request so Koyeb/Render free instances stay awake.</div>
+              </div>
+              <div class="field">
+                <label for="sKeepAliveURLs">Extra Keep-Alive URLs (optional, comma/newline separated)</label>
+                <textarea id="sKeepAliveURLs" class="input mono" rows="2" placeholder="https://extra-worker.koyeb.app"></textarea>
               </div>
             </div>
           </div>
@@ -546,6 +621,21 @@
                 <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>&gt;2GB</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
               </thead>
               <tbody id="remoteWorkersTable"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title">
+            <span>Built-In Keep-Alive Monitor <span id="kaStatusBadge" class="badge" style="margin-left:6px;">-</span></span>
+            <button type="button" class="btn btn-sm" id="pingKeepAliveBtn">Ping Keep-Alive Now</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Target URL</th><th>Status</th><th>HTTP Code</th><th>Latency</th><th>OK / Fail</th><th>Last Ping</th></tr>
+              </thead>
+              <tbody id="keepAliveTable"></tbody>
             </table>
           </div>
         </div>
@@ -921,6 +1011,7 @@
           });
 
           renderRemoteWorkers(d.remote_workers || []);
+          renderKeepAlive(d.keepalive || null);
         } catch (_) {}
       }
 
@@ -958,6 +1049,47 @@
         });
       }
 
+      function renderKeepAlive(ka) {
+        const kBody = document.getElementById('keepAliveTable');
+        const badge = document.getElementById('kaStatusBadge');
+        if (!kBody) return;
+        kBody.innerHTML = '';
+        if (badge) {
+          if (ka && ka.enabled) {
+            badge.className = 'badge badge-ok';
+            badge.textContent = `Active (every ${ka.interval_sec || 240}s)`;
+          } else {
+            badge.className = 'badge';
+            badge.textContent = 'Paused';
+          }
+        }
+        const rows = (ka && ka.statuses) ? ka.statuses : [];
+        if (!rows.length) {
+          const tr = document.createElement('tr');
+          const td = el('td', 'No keep-alive URLs configured yet. Enable Auto-ping WORKER_NODES or add Extra URLs in Settings.');
+          td.colSpan = 6;
+          td.style.color = 'var(--muted)';
+          tr.appendChild(td);
+          kBody.appendChild(tr);
+          return;
+        }
+        rows.forEach((s) => {
+          const tr = document.createElement('tr');
+          tr.appendChild(el('td', s.url, 'mono'));
+          const stTd = document.createElement('td');
+          const pending = !s.last_ping;
+          const stLabel = pending ? 'Pending' : (s.ok ? 'Awake' : (s.error || 'Error'));
+          const stCls = pending ? 'badge' : ('badge ' + (s.ok ? 'badge-ok' : 'badge-err'));
+          stTd.appendChild(el('span', stLabel, stCls));
+          tr.appendChild(stTd);
+          tr.appendChild(el('td', s.status_code ? String(s.status_code) : '-', 'mono'));
+          tr.appendChild(el('td', s.latency_ms ? `${s.latency_ms} ms` : '-', 'mono'));
+          tr.appendChild(el('td', `${s.success_count || 0} / ${s.fail_count || 0}`, 'mono'));
+          tr.appendChild(el('td', s.last_ping ? new Date(s.last_ping).toLocaleTimeString() : '-'));
+          kBody.appendChild(tr);
+        });
+      }
+
       function parseIntList(str) {
         return str.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean).map((s) => Number(s)).filter((n) => Number.isFinite(n) && n !== 0);
       }
@@ -987,6 +1119,10 @@
           document.getElementById('sWorkerNodes').value = (rt.worker_nodes || []).join('\n');
           document.getElementById('sWorkerRouting').value = rt.worker_routing_mode || 'mirror';
           document.getElementById('sWorkerSelf').checked = !!rt.worker_include_self;
+          document.getElementById('sKeepAliveEnabled').checked = !!rt.keepalive_enabled;
+          document.getElementById('sKeepAliveWorkers').checked = !!rt.keepalive_include_workers;
+          document.getElementById('sKeepAliveInterval').value = rt.keepalive_interval_sec || 240;
+          document.getElementById('sKeepAliveURLs').value = (rt.keepalive_urls || []).join('\n');
           document.getElementById('sAdminUser').value = d.boot.admin_user || 'admin';
           document.getElementById('sAdminPass').value = '';
           document.getElementById('envExportText').value = d.env_export || '';
@@ -1041,6 +1177,10 @@
           worker_nodes: document.getElementById('sWorkerNodes').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
           worker_routing_mode: document.getElementById('sWorkerRouting').value,
           worker_include_self: document.getElementById('sWorkerSelf').checked,
+          keepalive_enabled: document.getElementById('sKeepAliveEnabled').checked,
+          keepalive_include_workers: document.getElementById('sKeepAliveWorkers').checked,
+          keepalive_interval_sec: Number(document.getElementById('sKeepAliveInterval').value),
+          keepalive_urls: document.getElementById('sKeepAliveURLs').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
           admin_user: document.getElementById('sAdminUser').value.trim(),
         };
         const newPw = document.getElementById('sAdminPass').value;
@@ -1108,6 +1248,17 @@
           const res = await api('/admin/api/remote-workers/probe', { method: 'POST' });
           renderRemoteWorkers(res.remote_workers || []);
           showToast('Remote worker probe complete');
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      document.getElementById('pingKeepAliveBtn').addEventListener('click', async () => {
+        try {
+          showToast('Running keep-alive sweep...');
+          const res = await api('/admin/api/keepalive/ping', { method: 'POST' });
+          renderKeepAlive(res.keepalive || null);
+          showToast('Keep-alive sweep complete');
         } catch (err) {
           showToast(err.message);
         }
