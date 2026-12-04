@@ -44,7 +44,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.maybeRedirectWorker(w, r, meta) {
+	if s.maybeRedirectWorker(w, r, meta, false) {
 		return
 	}
 

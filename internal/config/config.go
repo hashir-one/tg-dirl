@@ -209,8 +209,8 @@ func Load(envFile string) (*Config, error) {
 	if cfg.BotMode != "full" && cfg.BotMode != "worker" {
 		return nil, fmt.Errorf("invalid BOT_MODE %q (expected full or worker)", cfg.BotMode)
 	}
-	if cfg.WorkerRoutingMode != "mirror" && cfg.WorkerRoutingMode != "redirect" && cfg.WorkerRoutingMode != "off" {
-		return nil, fmt.Errorf("invalid WORKER_ROUTING_MODE %q (expected mirror, redirect, or off)", cfg.WorkerRoutingMode)
+	if cfg.WorkerRoutingMode != "mirror" && cfg.WorkerRoutingMode != "redirect" && cfg.WorkerRoutingMode != "split" && cfg.WorkerRoutingMode != "off" {
+		return nil, fmt.Errorf("invalid WORKER_ROUTING_MODE %q (expected mirror, redirect, split, or off)", cfg.WorkerRoutingMode)
 	}
 	if cfg.UserSessionRouting != "above_2gb" && cfg.UserSessionRouting != "all" {
 		return nil, fmt.Errorf("invalid USER_SESSION_ROUTING %q (expected above_2gb or all)", cfg.UserSessionRouting)

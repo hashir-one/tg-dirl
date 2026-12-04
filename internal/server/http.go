@@ -56,6 +56,8 @@ type Server struct {
 	cacheCtrl CacheController
 	nodes     *state.NodePool
 	loginLim  *loginLimiter
+	webLogin  *tginternal.WebLoginManager
+	webLoginOnce sync.Once
 
 	httpServer *http.Server
 	startedAt  time.Time
@@ -111,6 +113,8 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /stream/{token}/{filename}", s.handleDownload("inline"))
 	mux.HandleFunc("GET /watch/{token}", s.handleWatch)
 	mux.HandleFunc("GET /watch/{token}/{filename}", s.handleWatch)
+	mux.HandleFunc("GET /meta/{token}", s.handleMetalink)
+	mux.HandleFunc("GET /meta/{token}/{filename}", s.handleMetalink)
 	mux.HandleFunc("GET /admin", s.handleAdminPage)
 	mux.HandleFunc("GET /admin/sso", s.handleAdminSSO)
 	mux.HandleFunc("POST /admin/api/login", s.handleAdminLogin)
@@ -122,6 +126,9 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /admin/api/workers/ping", s.requireAdmin(s.handleAdminPingWorkers))
 	mux.HandleFunc("POST /admin/api/workers/{id}/clear-cooldown", s.requireAdmin(s.handleAdminClearCooldown))
 	mux.HandleFunc("POST /admin/api/remote-workers/probe", s.requireAdmin(s.handleAdminProbeRemoteWorkers))
+	mux.HandleFunc("GET /admin/api/remote-workers/sso", s.requireAdmin(s.handleAdminRemoteWorkerSSO))
+	mux.HandleFunc("POST /admin/api/session-login/start", s.requireAdmin(s.handleAdminSessionLoginStart))
+	mux.HandleFunc("POST /admin/api/session-login/verify", s.requireAdmin(s.handleAdminSessionLoginVerify))
 	mux.HandleFunc("GET /admin/api/files", s.requireAdmin(s.handleAdminListFiles))
 	mux.HandleFunc("DELETE /admin/api/files/{msgID}", s.requireAdmin(s.handleAdminDeleteFile))
 	mux.HandleFunc("GET /admin/api/logs", s.requireAdmin(s.handleAdminLogs))
@@ -193,6 +200,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) supportsLarge() bool {
+	if s.adminPool != nil {
+		return s.adminPool.HasUserWorkers()
+	}
+	return false
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	ready := s.isReady()
@@ -201,10 +215,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}
-	supportsLarge := false
-	if s.adminPool != nil {
-		supportsLarge = s.adminPool.HasUserWorkers()
-	}
+	supportsLarge := s.supportsLarge()
 	mode := "full"
 	if s.cfg.IsWorkerMode() {
 		mode = "worker"
@@ -259,7 +270,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			return
 		}
 
-		if s.maybeRedirectWorker(w, r, meta) {
+		if s.maybeRedirectWorker(w, r, meta, true) {
 			return
 		}
 
@@ -400,16 +411,26 @@ func extractClientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, meta *tginternal.FileMeta) bool {
+func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, meta *tginternal.FileMeta, allowSplit bool) bool {
 	if s.cfg.IsWorkerMode() || s.nodes == nil || meta == nil {
-		return false
-	}
-	if s.cfg.GetWorkerRoutingMode() != "redirect" {
 		return false
 	}
 	if r.URL.Query().Get("local") == "1" || isPreviewCrawler(r.UserAgent()) {
 		return false
 	}
+	mode := s.cfg.GetWorkerRoutingMode()
+	switch mode {
+	case "redirect":
+	case "split":
+		// Keep HEAD and initial un-ranged GET local so FDM keeps the main host URL
+		// while explicit Range segments distribute round-robin across eligible workers.
+		if !allowSplit || r.Method != http.MethodGet || strings.TrimSpace(r.Header.Get("Range")) == "" {
+			return false
+		}
+	default:
+		return false
+	}
+
 	target, ok := s.nodes.PickRedirectTarget(meta.Size, s.cfg.GetLargeFileThreshold(), s.cfg.GetWorkerIncludeSelf(), s.activeStreams.Load())
 	if !ok {
 		return false

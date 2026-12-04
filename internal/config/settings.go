@@ -95,6 +95,7 @@ type persistedSettingsFile struct {
 	Version           int              `json:"version"`
 	Runtime           *RuntimeSettings `json:"runtime,omitempty"`
 	AutoSecretHex     string           `json:"auto_secret_hex,omitempty"`
+	ExtraUserSessions []string         `json:"extra_user_sessions,omitempty"`
 	AdminUser         string           `json:"admin_user,omitempty"`
 	AdminPasswordHash string           `json:"admin_password_hash,omitempty"`
 	UpdatedAt         time.Time        `json:"updated_at"`
@@ -169,6 +170,22 @@ func (c *Config) initDataDirAndPersistedState(needSecret bool) error {
 	dirty := false
 	if hasFile && persisted.Runtime != nil {
 		_ = c.applyRuntimeLocked(persisted.Runtime)
+	}
+	if hasFile && len(persisted.ExtraUserSessions) > 0 {
+		seen := make(map[string]struct{}, len(c.UserSessionStrings)+len(persisted.ExtraUserSessions))
+		for _, s := range c.UserSessionStrings {
+			seen[strings.TrimSpace(s)] = struct{}{}
+		}
+		for _, s := range persisted.ExtraUserSessions {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			if _, ok := seen[s]; !ok {
+				seen[s] = struct{}{}
+				c.UserSessionStrings = append(c.UserSessionStrings, s)
+			}
+		}
 	}
 
 	if needSecret {
@@ -289,7 +306,7 @@ func (c *Config) applyRuntimeLocked(rt *RuntimeSettings) error {
 		c.WorkerNodes = NormalizeWorkerNodes(rt.WorkerNodes)
 	}
 	wMode := strings.ToLower(strings.TrimSpace(rt.WorkerRoutingMode))
-	if wMode == "mirror" || wMode == "redirect" || wMode == "off" {
+	if wMode == "mirror" || wMode == "redirect" || wMode == "split" || wMode == "off" {
 		c.WorkerRoutingMode = wMode
 	} else if wMode != "" {
 		return fmt.Errorf("invalid worker_routing_mode %q", rt.WorkerRoutingMode)
@@ -337,7 +354,7 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 
 func (c *Config) effectiveWorkerRoutingLocked() string {
 	switch c.WorkerRoutingMode {
-	case "redirect", "off":
+	case "redirect", "split", "off":
 		return c.WorkerRoutingMode
 	default:
 		return "mirror"
@@ -464,8 +481,8 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	}
 	if p.WorkerRoutingMode != nil {
 		rm := strings.ToLower(strings.TrimSpace(*p.WorkerRoutingMode))
-		if rm != "mirror" && rm != "redirect" && rm != "off" {
-			return next, errors.New("worker_routing_mode must be mirror, redirect, or off")
+		if rm != "mirror" && rm != "redirect" && rm != "split" && rm != "off" {
+			return next, errors.New("worker_routing_mode must be mirror, redirect, split, or off")
 		}
 		next.WorkerRoutingMode = rm
 	}
@@ -717,6 +734,50 @@ func (c *Config) GetWorkerIncludeSelf() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.WorkerIncludeSelf
+}
+
+// AddPersistedUserSession stores an extra OTP-generated USER_SESSION_STRING in settings.json
+// and appends it to UserSessionStrings safely.
+func (c *Config) AddPersistedUserSession(sess string) error {
+	sess = strings.TrimSpace(sess)
+	if sess == "" {
+		return errors.New("empty user session")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for _, cur := range c.UserSessionStrings {
+		if strings.TrimSpace(cur) == sess {
+			return nil
+		}
+	}
+	c.UserSessionStrings = append(c.UserSessionStrings, sess)
+
+	if c.DataDir == "" {
+		return nil
+	}
+	path := filepath.Join(c.DataDir, settingsFileName)
+	var cur persistedSettingsFile
+	if raw, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	for _, existing := range cur.ExtraUserSessions {
+		if strings.TrimSpace(existing) == sess {
+			return nil
+		}
+	}
+	cur.ExtraUserSessions = append(cur.ExtraUserSessions, sess)
+	if cur.Runtime == nil {
+		rt := c.snapshotRuntimeLocked()
+		cur.Runtime = &rt
+	}
+	if cur.AdminUser == "" {
+		cur.AdminUser = c.AdminUser
+	}
+	if c.AdminPasswordHash != "" && cur.AdminPasswordHash == "" {
+		cur.AdminPasswordHash = c.AdminPasswordHash
+	}
+	return c.writePersistedLocked(&cur)
 }
 
 func (c *Config) IsOwner(userID int64) bool {

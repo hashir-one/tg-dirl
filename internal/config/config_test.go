@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +96,26 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 	}
 	if len(cfgWorker.GetWorkerNodes()) != 2 || cfgWorker.GetWorkerNodes()[0] != "https://w1.koyeb.app" {
 		t.Fatalf("unexpected normalized worker nodes: %v", cfgWorker.GetWorkerNodes())
+	}
+
+	// Persisted extra user sessions from Web OTP must reload across restarts without appearing in env export.
+	if err := cfgWorker.AddPersistedUserSession("dummy-web-otp-session-abc"); err != nil {
+		t.Fatalf("AddPersistedUserSession failed: %v", err)
+	}
+	if strings.Contains(cfgWorker.RenderEnvExport(), "dummy-web-otp-session-abc") {
+		t.Fatalf("RenderEnvExport leaked secret user session string")
+	}
+	cfgWorkerReload, err := Load("")
+	if err != nil {
+		t.Fatalf("worker reload failed: %v", err)
+	}
+	found := false
+	for _, s := range cfgWorkerReload.UserSessionStrings {
+		if s == "dummy-web-otp-session-abc" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("persisted extra user session missing on reload: %v", cfgWorkerReload.UserSessionStrings)
 	}
 }

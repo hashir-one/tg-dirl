@@ -103,3 +103,45 @@ func TestTieredWorkerSelectionAbove2GB(t *testing.T) {
 		t.Fatalf("expected healthy user-2 (user-1 in cooldown), got %s", w.ID)
 	}
 }
+
+func TestWebLoginManagerValidationAndChannelAuth(t *testing.T) {
+	mgr := NewWebLoginManager(0, "")
+	if _, err := mgr.Start(context.Background(), ""); err == nil {
+		t.Fatal("expected error for blank phone")
+	}
+	if _, err := mgr.Start(context.Background(), "+15551234567"); err == nil {
+		t.Fatal("expected error for missing API_ID/API_HASH")
+	}
+	if _, err := mgr.Submit(context.Background(), "nonexistent", "12345", ""); err == nil {
+		t.Fatal("expected error for unknown login_id")
+	}
+
+	ca := &channelAuth{
+		phone:    "+15550001111",
+		codeCh:   make(chan string, 1),
+		pwCh:     make(chan string, 1),
+		promptCh: make(chan LoginState, 4),
+	}
+	ca.codeCh <- " 98765 "
+	ca.pwCh <- "cloud-2fa"
+
+	ctx := context.Background()
+	p, err := ca.Phone(ctx)
+	if err != nil || p != "+15550001111" {
+		t.Fatalf("Phone got %q err=%v", p, err)
+	}
+	code, err := ca.Code(ctx, nil)
+	if err != nil || code != "98765" {
+		t.Fatalf("Code got %q err=%v", code, err)
+	}
+	if st := <-ca.promptCh; st.Status != "need_code" {
+		t.Fatalf("expected need_code prompt, got %+v", st)
+	}
+	pw, err := ca.Password(ctx)
+	if err != nil || pw != "cloud-2fa" {
+		t.Fatalf("Password got %q err=%v", pw, err)
+	}
+	if st := <-ca.promptCh; st.Status != "need_password" {
+		t.Fatalf("expected need_password prompt, got %+v", st)
+	}
+}

@@ -50,6 +50,10 @@ func (f *fakeAdminPool) HasUserWorkers() bool {
 	return true
 }
 
+func (f *fakeAdminPool) AddLiveUserSession(_ context.Context, _ string) (*tginternal.WorkerSnapshot, error) {
+	return &tginternal.WorkerSnapshot{ID: "user-2", Kind: "user", Healthy: true}, nil
+}
+
 func TestWatchPlayerPageAndEscaping(t *testing.T) {
 	payload := []byte("video-bytes")
 	cfg := &config.Config{
@@ -337,5 +341,126 @@ func TestDistributedWorkerRedirectAndSupportsLarge(t *testing.T) {
 	_ = rangeResp.Body.Close()
 	if rangeResp.StatusCode != http.StatusPartialContent {
 		t.Fatalf("expected large file Range to stream locally (206), got %d", rangeResp.StatusCode)
+	}
+}
+
+func TestMetalinkV3V4AndSplitMode(t *testing.T) {
+	w1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","supports_large":false,"active_streams":0}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer w1.Close()
+
+	payload := []byte("0123456789abcdef")
+	cfg := &config.Config{
+		Port:                 "0",
+		BaseURL:              "https://main.example",
+		LargeFileThreshold:   1024,
+		MaxConcurrentStreams: 10,
+		MaxStreamsPerIP:      10,
+		WorkerRoutingMode:    "split",
+		WorkerNodes:          []string{w1.URL},
+		AdminUser:            "admin",
+		AdminPassword:        "pw123456",
+	}
+
+	nodes := state.NewNodePool(cfg.GetBaseURL, cfg.GetWorkerNodes())
+	nodes.ProbeAll(context.Background())
+
+	metaSmall := &tginternal.FileMeta{
+		MsgID:    21,
+		FileName: "fdm & test.mkv",
+		Size:     int64(len(payload)),
+		MimeType: "video/x-matroska",
+		ModTime:  time.Now().UTC(),
+	}
+	signer := tgcrypto.NewSigner([]byte("metalink-secret-key"))
+	fs := &fakeRangeStreamer{payload: payload}
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: metaSmall}, fs, func() bool { return true })
+	srv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	noRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	tok, _ := signer.Sign(21, 0)
+
+	// 1. Metalink v3 (.metalink) contains both w1 mirror and main ?local=1.
+	m3Resp, err := ts.Client().Get(ts.URL + "/meta/" + tok + "/fdm%20test.mkv.metalink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m3Raw, _ := io.ReadAll(m3Resp.Body)
+	_ = m3Resp.Body.Close()
+	if m3Resp.StatusCode != http.StatusOK || !strings.Contains(m3Resp.Header.Get("Content-Type"), "application/metalink+xml") {
+		t.Fatalf("unexpected metalink v3 status=%d ct=%s", m3Resp.StatusCode, m3Resp.Header.Get("Content-Type"))
+	}
+	m3Body := string(m3Raw)
+	if !strings.Contains(m3Body, w1.URL+"/dl/"+tok) || !strings.Contains(m3Body, "https://main.example/dl/"+tok) || !strings.Contains(m3Body, "local=1") {
+		t.Fatalf("metalink v3 missing expected mirror URLs:\n%s", m3Body)
+	}
+
+	// 2. Metalink v4 (.meta4).
+	m4Resp, err := ts.Client().Get(ts.URL + "/meta/" + tok + "/fdm.meta4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m4Raw, _ := io.ReadAll(m4Resp.Body)
+	_ = m4Resp.Body.Close()
+	if m4Resp.StatusCode != http.StatusOK || !strings.Contains(string(m4Raw), "urn:ietf:params:xml:ns:metalink") {
+		t.Fatalf("unexpected metalink v4 response: status=%d body=%s", m4Resp.StatusCode, string(m4Raw))
+	}
+
+	// 3. split mode: HEAD stays 200, un-ranged GET stays 200, ranged GET gets 307 to w1.
+	headReq, _ := http.NewRequest(http.MethodHead, ts.URL+"/dl/"+tok+"/file.mkv", nil)
+	hRes, _ := noRedir.Do(headReq)
+	_ = hRes.Body.Close()
+	if hRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected HEAD in split mode to return 200, got %d", hRes.StatusCode)
+	}
+
+	fullRes, _ := noRedir.Get(ts.URL + "/dl/" + tok + "/file.mkv")
+	_ = fullRes.Body.Close()
+	if fullRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected un-ranged GET in split mode to stay 200, got %d", fullRes.StatusCode)
+	}
+
+	rReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/dl/"+tok+"/file.mkv", nil)
+	rReq.Header.Set("Range", "bytes=2-6")
+	rRes, _ := noRedir.Do(rReq)
+	_ = rRes.Body.Close()
+	if rRes.StatusCode != http.StatusTemporaryRedirect || !strings.HasPrefix(rRes.Header.Get("Location"), w1.URL+"/dl/"+tok) {
+		t.Fatalf("expected ranged GET in split mode to 307 to w1, got status=%d loc=%q", rRes.StatusCode, rRes.Header.Get("Location"))
+	}
+
+	// 4. Remote worker SSO must allow configured w1 URL and block arbitrary external URLs.
+	loginPayload, _ := json.Marshal(map[string]string{"username": "admin", "password": "pw123456"})
+	lResp, _ := ts.Client().Post(ts.URL+"/admin/api/login", "application/json", bytes.NewReader(loginPayload))
+	_ = lResp.Body.Close()
+	cookies := lResp.Cookies()
+
+	ssoReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/admin/api/remote-workers/sso?url="+w1.URL, nil)
+	for _, c := range cookies {
+		ssoReq.AddCookie(c)
+	}
+	ssoRes, _ := noRedir.Do(ssoReq)
+	_ = ssoRes.Body.Close()
+	if ssoRes.StatusCode != http.StatusFound || !strings.Contains(ssoRes.Header.Get("Location"), w1.URL+"/admin/sso?token=") {
+		t.Fatalf("expected valid remote SSO redirect, got status=%d loc=%q", ssoRes.StatusCode, ssoRes.Header.Get("Location"))
+	}
+
+	badSSOReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/admin/api/remote-workers/sso?url=https://evil.example", nil)
+	for _, c := range cookies {
+		badSSOReq.AddCookie(c)
+	}
+	badSSORes, _ := noRedir.Do(badSSOReq)
+	_ = badSSORes.Body.Close()
+	if badSSORes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unconfigured SSO target, got %d", badSSORes.StatusCode)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"runtime"
 	"sort"
 	"strconv"
@@ -33,6 +34,7 @@ type AdminPool interface {
 	PingWorkers(ctx context.Context) []tginternal.WorkerPing
 	ClearWorkerCooldown(id string) bool
 	HasUserWorkers() bool
+	AddLiveUserSession(ctx context.Context, rawSess string) (*tginternal.WorkerSnapshot, error)
 }
 
 // CacheController exposes chunk cache telemetry and runtime resizing.
@@ -346,6 +348,98 @@ func (s *Server) handleAdminProbeRemoteWorkers(w http.ResponseWriter, r *http.Re
 	}
 	res := s.nodes.ProbeAll(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"remote_workers": res})
+}
+
+func (s *Server) handleAdminRemoteWorkerSSO(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimRight(strings.TrimSpace(r.URL.Query().Get("url")), "/")
+	if target == "" {
+		http.Error(w, "Missing url parameter", http.StatusBadRequest)
+		return
+	}
+	allowed := false
+	for _, configured := range s.cfg.GetWorkerNodes() {
+		if strings.EqualFold(configured, target) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		http.Error(w, "Target URL is not in configured WORKER_NODES", http.StatusForbidden)
+		return
+	}
+
+	tok, err := s.signer.SignAdminSession("owner:panel", 5*time.Minute)
+	if err != nil {
+		http.Error(w, "Failed to sign SSO token", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, target+"/admin/sso?token="+url.QueryEscape(tok), http.StatusFound)
+}
+
+func (s *Server) getWebLogin() *tginternal.WebLoginManager {
+	s.webLoginOnce.Do(func() {
+		s.webLogin = tginternal.NewWebLoginManager(s.cfg.APIID, s.cfg.APIHash)
+	})
+	return s.webLogin
+}
+
+func (s *Server) handleAdminSessionLoginStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Phone string `json:"phone"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
+		return
+	}
+	st, err := s.getWebLogin().Start(r.Context(), req.Phone)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleAdminSessionLoginVerify(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LoginID  string `json:"login_id"`
+		Code     string `json:"code"`
+		Password string `json:"password"`
+		Attach   bool   `json:"attach"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
+		return
+	}
+	st, err := s.getWebLogin().Submit(r.Context(), req.LoginID, req.Code, req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	resp := map[string]any{
+		"login_id":       st.LoginID,
+		"status":         st.Status,
+		"delivery":       st.Delivery,
+		"user_id":        st.UserID,
+		"name":           st.Name,
+		"username":       st.Username,
+		"premium":        st.Premium,
+		"session_string": st.SessionString,
+	}
+
+	if st.Status == "done" && st.SessionString != "" && req.Attach && s.adminPool != nil {
+		snap, aErr := s.adminPool.AddLiveUserSession(r.Context(), st.SessionString)
+		if aErr != nil {
+			s.log.Warn("Generated user session via Web OTP, but live pool attach failed", zap.Error(aErr), zap.Int64("user_id", st.UserID))
+			resp["attached"] = false
+			resp["attach_error"] = aErr.Error()
+		} else {
+			s.log.Info("Live user session attached via Admin Web OTP", zap.String("worker", snap.ID), zap.Int64("user_id", st.UserID))
+			resp["attached"] = true
+			resp["worker"] = snap
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAdminClearCooldown(w http.ResponseWriter, r *http.Request) {

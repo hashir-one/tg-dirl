@@ -452,6 +452,7 @@ type generatedLink struct {
 	DownloadURL        string
 	StreamURL          string
 	WatchURL           string
+	MetaURL            string
 	MirrorDownloadURLs []string
 	TierLabel          string
 }
@@ -540,11 +541,19 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 	}
 
 	var mirrorURLs []string
-	if h.nodes != nil && h.cfg.GetWorkerRoutingMode() == "mirror" {
-		for _, mBase := range h.nodes.HealthyMirrors(meta.Size, threshold) {
-			mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s", mBase, token, escapedName))
-			if len(mirrorURLs) >= 3 {
-				break
+	var metaURL string
+	routingMode := h.cfg.GetWorkerRoutingMode()
+	if h.nodes != nil && routingMode != "off" {
+		mirrors := h.nodes.HealthyMirrors(meta.Size, threshold)
+		if len(mirrors) > 0 {
+			metaURL = fmt.Sprintf("%s/meta/%s/%s.metalink", baseURL, token, escapedName)
+			if routingMode == "mirror" {
+				for _, mBase := range mirrors {
+					mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s", mBase, token, escapedName))
+					if len(mirrorURLs) >= 3 {
+						break
+					}
+				}
 			}
 		}
 	}
@@ -555,6 +564,7 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 		DownloadURL:        dlURL,
 		StreamURL:          streamURL,
 		WatchURL:           watchURL,
+		MetaURL:            metaURL,
 		MirrorDownloadURLs: mirrorURLs,
 		TierLabel:          tierLabel,
 	}, "", nil
@@ -594,6 +604,9 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 	if h.cfg.WatchPlayerEnabled() {
 		textOpts = append(textOpts, styling.Plain("\n\nWatch Online:\n"), styling.Code(res.WatchURL))
 	}
+	if res.MetaURL != "" {
+		textOpts = append(textOpts, styling.Plain("\n\nFDM Split (.metalink):\n"), styling.Code(res.MetaURL))
+	}
 	if len(res.MirrorDownloadURLs) > 0 {
 		textOpts = append(textOpts, styling.Plain("\n\nFast Worker Mirrors (Aria2 / IDM):"))
 		for idx, mu := range res.MirrorDownloadURLs {
@@ -623,6 +636,9 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 					markup.URL("Direct Stream", res.StreamURL),
 				),
 			)
+		}
+		if res.MetaURL != "" && strings.HasPrefix(res.MetaURL, "https://") {
+			rows = append(rows, markup.InlineButtonRow(markup.URL("FDM Split (.metalink)", res.MetaURL)))
 		}
 		var mirrorBtns []tg.KeyboardInlineButton
 		for idx, mu := range res.MirrorDownloadURLs {
