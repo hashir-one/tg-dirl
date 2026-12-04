@@ -423,9 +423,12 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 	case "redirect":
 		target, ok = s.nodes.PickRedirectTarget(includeSelf, s.activeStreams.Load())
 	case "split":
-		// Keep HEAD and initial un-ranged GET local so FDM keeps the main host URL
-		// while explicit Range segments distribute round-robin across eligible workers.
-		if !allowSplit || r.Method != http.MethodGet || strings.TrimSpace(r.Header.Get("Range")) == "" {
+		// Keep HEAD local in split mode so FDM/IDM always retain the main host URL
+		// while distributing GET downloads (including un-ranged GET when includeSelf=false) to workers.
+		if !allowSplit || r.Method != http.MethodGet {
+			return false
+		}
+		if includeSelf && strings.TrimSpace(r.Header.Get("Range")) == "" {
 			return false
 		}
 		target, ok = s.nodes.PickSplitTarget(includeSelf)
@@ -433,6 +436,14 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 		return false
 	}
 	if !ok {
+		// When main is strictly coordinator-only (includeSelf=false) with configured workers,
+		// never silently fall back to downloading/streaming chunks on the main bot.
+		if !includeSelf && allowSplit && r.Method == http.MethodGet && len(s.cfg.GetWorkerNodes()) > 0 {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "Remote download workers are temporarily unavailable. Please retry shortly.", http.StatusServiceUnavailable)
+			return true
+		}
 		return false
 	}
 	dest := strings.TrimRight(target, "/") + r.URL.EscapedPath()

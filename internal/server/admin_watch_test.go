@@ -372,7 +372,7 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 	}
 	tok, _ := signer.Sign(21, 0)
 
-	// 1. Metalink v3 (.metalink) contains both w1 mirror and main ?local=1.
+	// 1. Metalink v3 (.metalink) with WorkerIncludeSelf=false contains w1 mirror and omits ?local=1.
 	m3Resp, err := ts.Client().Get(ts.URL + "/meta/" + tok + "/fdm%20test.mkv.metalink")
 	if err != nil {
 		t.Fatal(err)
@@ -383,8 +383,8 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 		t.Fatalf("unexpected metalink v3 status=%d ct=%s", m3Resp.StatusCode, m3Resp.Header.Get("Content-Type"))
 	}
 	m3Body := string(m3Raw)
-	if !strings.Contains(m3Body, w1.URL+"/dl/"+tok) || !strings.Contains(m3Body, "https://main.example/dl/"+tok) || !strings.Contains(m3Body, "local=1") {
-		t.Fatalf("metalink v3 missing expected mirror URLs:\n%s", m3Body)
+	if !strings.Contains(m3Body, w1.URL+"/dl/"+tok) || strings.Contains(m3Body, "local=1") {
+		t.Fatalf("metalink v3 unexpected mirror URLs (includeSelf=false):\n%s", m3Body)
 	}
 
 	// 2. Metalink v4 (.meta4).
@@ -398,7 +398,7 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 		t.Fatalf("unexpected metalink v4 response: status=%d body=%s", m4Resp.StatusCode, string(m4Raw))
 	}
 
-	// 3. split mode: HEAD stays 200, un-ranged GET stays 200, ranged GET gets 307 to w1.
+	// 3. split mode (WorkerIncludeSelf=false): HEAD stays 200, un-ranged GET and ranged GET redirect 307 to w1.
 	headReq, _ := http.NewRequest(http.MethodHead, ts.URL+"/dl/"+tok+"/file.mkv", nil)
 	hRes, _ := noRedir.Do(headReq)
 	_ = hRes.Body.Close()
@@ -408,8 +408,8 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 
 	fullRes, _ := noRedir.Get(ts.URL + "/dl/" + tok + "/file.mkv")
 	_ = fullRes.Body.Close()
-	if fullRes.StatusCode != http.StatusOK {
-		t.Fatalf("expected un-ranged GET in split mode to stay 200, got %d", fullRes.StatusCode)
+	if fullRes.StatusCode != http.StatusTemporaryRedirect || !strings.HasPrefix(fullRes.Header.Get("Location"), w1.URL+"/dl/"+tok) {
+		t.Fatalf("expected un-ranged GET in split mode (includeSelf=false) to 307 to w1, got status=%d loc=%q", fullRes.StatusCode, fullRes.Header.Get("Location"))
 	}
 
 	rReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/dl/"+tok+"/file.mkv", nil)
@@ -418,6 +418,32 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 	_ = rRes.Body.Close()
 	if rRes.StatusCode != http.StatusTemporaryRedirect || !strings.HasPrefix(rRes.Header.Get("Location"), w1.URL+"/dl/"+tok) {
 		t.Fatalf("expected ranged GET in split mode to 307 to w1, got status=%d loc=%q", rRes.StatusCode, rRes.Header.Get("Location"))
+	}
+
+	// With WorkerIncludeSelf=true, un-ranged GET stays 200 locally and metalink includes ?local=1.
+	incTrue := true
+	if _, err := cfg.ApplyRuntimePatch(config.RuntimePatch{WorkerIncludeSelf: &incTrue}); err != nil {
+		t.Fatal(err)
+	}
+	fullSelfRes, _ := noRedir.Get(ts.URL + "/dl/" + tok + "/file.mkv")
+	_ = fullSelfRes.Body.Close()
+	if fullSelfRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected un-ranged GET with WorkerIncludeSelf=true to stay 200, got %d", fullSelfRes.StatusCode)
+	}
+	m3SelfResp, err := ts.Client().Get(ts.URL + "/meta/" + tok + "/fdm%20test.mkv.metalink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m3SelfRaw, _ := io.ReadAll(m3SelfResp.Body)
+	_ = m3SelfResp.Body.Close()
+	if !strings.Contains(string(m3SelfRaw), "https://main.example/dl/"+tok) || !strings.Contains(string(m3SelfRaw), "local=1") {
+		t.Fatalf("expected metalink with WorkerIncludeSelf=true to include main ?local=1:\n%s", string(m3SelfRaw))
+	}
+
+	// Restore WorkerIncludeSelf=false before SSO & Keep-Alive tests.
+	incFalse := false
+	if _, err := cfg.ApplyRuntimePatch(config.RuntimePatch{WorkerIncludeSelf: &incFalse}); err != nil {
+		t.Fatal(err)
 	}
 
 	// 4. Remote worker SSO must allow configured w1 URL and block arbitrary external URLs.
@@ -461,5 +487,24 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 	_ = pingKARes.Body.Close()
 	if pingKARes.StatusCode != http.StatusOK || !strings.Contains(string(pingKARaw), `"status_code":200`) {
 		t.Fatalf("expected 200 OK keepalive sweep against w1, got status=%d body=%s", pingKARes.StatusCode, string(pingKARaw))
+	}
+
+	// 6. With WorkerIncludeSelf=false and all workers down, HEAD stays 200 while GET and Metalink return 503.
+	w1.Close()
+	nodes.ProbeAll(context.Background())
+	headDownRes, _ := noRedir.Do(headReq)
+	_ = headDownRes.Body.Close()
+	if headDownRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected HEAD with workers down to return 200, got %d", headDownRes.StatusCode)
+	}
+	getDownRes, _ := noRedir.Get(ts.URL + "/dl/" + tok + "/file.mkv")
+	_ = getDownRes.Body.Close()
+	if getDownRes.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when includeSelf=false and all workers unavailable, got %d", getDownRes.StatusCode)
+	}
+	m3DownRes, _ := noRedir.Get(ts.URL + "/meta/" + tok + "/file.mkv.metalink")
+	_ = m3DownRes.Body.Close()
+	if m3DownRes.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 metalink when includeSelf=false and all workers unavailable, got %d", m3DownRes.StatusCode)
 	}
 }

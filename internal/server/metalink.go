@@ -95,6 +95,10 @@ func (s *Server) handleMetalink(w http.ResponseWriter, r *http.Request) {
 	baseURL := s.requestBaseURL(r)
 	escapedName := url.PathEscape(meta.FileName)
 
+	includeSelf := s.cfg.GetWorkerIncludeSelf()
+	routingMode := s.cfg.GetWorkerRoutingMode()
+	strictOffload := !s.cfg.IsWorkerMode() && !includeSelf && len(s.cfg.GetWorkerNodes()) > 0 && (routingMode == "redirect" || routingMode == "split")
+
 	var mirrorURLs []string
 	if s.nodes != nil && !s.cfg.IsWorkerMode() {
 		for _, mBase := range s.nodes.HealthyMirrors() {
@@ -102,8 +106,16 @@ func (s *Server) handleMetalink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Include this node directly (?local=1).
-	mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s?local=1", baseURL, token, escapedName))
+	if strictOffload && len(mirrorURLs) == 0 {
+		w.Header().Set("Retry-After", "5")
+		writeNoStoreError(w, "Remote download workers are temporarily unavailable. Please retry shortly.", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Include this node directly (?local=1) only when main is allowed to stream.
+	if !strictOffload {
+		mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s?local=1", baseURL, token, escapedName))
+	}
 
 	safeName := tgcrypto.SanitizeFilename(meta.FileName)
 	var out []byte
