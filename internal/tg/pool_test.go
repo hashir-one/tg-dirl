@@ -40,6 +40,10 @@ func TestBotPoolAcquireLeastLoadedAndCooldown(t *testing.T) {
 	if w2.ID != "bot-primary" {
 		t.Fatalf("expected failover bot-primary, got %s", w2.ID)
 	}
+
+	if got := pool.HealthyBotCount(); got != 3 {
+		t.Fatalf("expected HealthyBotCount=3, got %d", got)
+	}
 }
 
 func TestMediaResolverGetFallbackAcrossBots(t *testing.T) {

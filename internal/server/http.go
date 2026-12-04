@@ -210,10 +210,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.IsWorkerMode() {
 		mode = "worker"
 	}
+	botWorkers := 0
+	if s.adminPool != nil {
+		for _, snap := range s.adminPool.Snapshots() {
+			if snap.Healthy {
+				botWorkers++
+			}
+		}
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":         map[bool]string{true: "ok", false: "starting"}[ready],
 		"ready":          ready,
 		"mode":           mode,
+		"bot_workers":    botWorkers,
 		"active_streams": s.activeStreams.Load(),
 		"uptime_sec":     int64(time.Since(s.startedAt).Seconds()),
 	})

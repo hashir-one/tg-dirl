@@ -267,7 +267,7 @@ func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities
 			fmt.Fprintf(&sb, "\nRemote Worker Nodes (%s):\n", h.cfg.GetWorkerRoutingMode())
 			for _, rn := range remotes {
 				if rn.Healthy {
-					fmt.Fprintf(&sb, "- %s: online (%dms, active=%d)\n", rn.URL, rn.LatencyMS, rn.ActiveStreams)
+					fmt.Fprintf(&sb, "- %s: online (%dms, bots=%d, active=%d)\n", rn.URL, rn.LatencyMS, rn.BotWorkers, rn.ActiveStreams)
 				} else {
 					fmt.Fprintf(&sb, "- %s: offline (%s)\n", rn.URL, rn.Error)
 				}

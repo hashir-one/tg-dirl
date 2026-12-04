@@ -226,6 +226,25 @@ func TestAdminDashboardAuthSettingsWorkersAndLogs(t *testing.T) {
 	if logsResp.StatusCode != http.StatusOK {
 		t.Fatalf("logs fetch failed: %d", logsResp.StatusCode)
 	}
+
+	// /healthz exposes total bot_workers from the attached pool.
+	hzResp, err := ts.Client().Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hz struct {
+		Status     string `json:"status"`
+		Ready      bool   `json:"ready"`
+		BotWorkers int    `json:"bot_workers"`
+	}
+	if err := json.NewDecoder(hzResp.Body).Decode(&hz); err != nil {
+		_ = hzResp.Body.Close()
+		t.Fatalf("decode /healthz failed: %v", err)
+	}
+	_ = hzResp.Body.Close()
+	if hzResp.StatusCode != http.StatusOK || !hz.Ready || hz.BotWorkers != 2 {
+		t.Fatalf("unexpected /healthz payload: status=%d %+v", hzResp.StatusCode, hz)
+	}
 }
 
 func TestDistributedWorkerRedirectAndLocalBypass(t *testing.T) {

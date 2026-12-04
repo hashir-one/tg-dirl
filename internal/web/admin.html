@@ -582,7 +582,7 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
+                <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>Bots</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
               </thead>
               <tbody id="remoteWorkersTable"></tbody>
             </table>
@@ -924,7 +924,7 @@
         if (!nodes.length) {
           const tr = document.createElement('tr');
           const td = el('td', 'No remote worker nodes configured. Add WORKER_NODES under Settings.');
-          td.colSpan = 7;
+          td.colSpan = 8;
           td.style.color = 'var(--muted)';
           tr.appendChild(td);
           rBody.appendChild(tr);
@@ -937,6 +937,7 @@
           stTd.appendChild(el('span', n.healthy ? 'Online' : (n.error || 'Offline'), 'badge ' + (n.healthy ? 'badge-ok' : 'badge-err')));
           tr.appendChild(stTd);
           tr.appendChild(el('td', n.mode || '-'));
+          tr.appendChild(el('td', n.bot_workers ? `${n.bot_workers}` : '-', 'mono'));
           tr.appendChild(el('td', n.active_streams || 0));
           tr.appendChild(el('td', n.latency_ms ? `${n.latency_ms} ms` : '-', 'mono'));
           tr.appendChild(el('td', n.last_checked ? new Date(n.last_checked).toLocaleTimeString() : '-'));

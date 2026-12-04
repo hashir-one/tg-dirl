@@ -101,6 +101,24 @@ func TestNodePoolLeastLoadedAndLoopGuard(t *testing.T) {
 	if counts["https://worker-a.example"] != 3 || counts["https://worker-b.example"] != 3 || counts["self"] != 3 {
 		t.Fatalf("expected 3/3/3 round-robin split, got %+v", counts)
 	}
+
+	// Verify ProbeAll decodes remote /healthz bot_workers and active_streams.
+	workerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_workers":9,"active_streams":2,"secret_fingerprint":"abc123"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer workerSrv.Close()
+
+	np2 := NewNodePool(func() string { return "https://main.example" }, []string{workerSrv.URL})
+	np2.ProbeAll(context.Background())
+	probed := np2.Statuses()
+	if len(probed) != 1 || !probed[0].Healthy || !probed[0].Ready || probed[0].BotWorkers != 9 || probed[0].ActiveStreams != 2 || probed[0].Mode != "worker" {
+		t.Fatalf("unexpected probed worker status: %+v", probed)
+	}
 }
 
 func TestKeepAlivePingerSweep(t *testing.T) {

@@ -220,31 +220,63 @@ func (p *Pool) Start(ctx context.Context) error {
 	p.botWorkers = append(p.botWorkers, primaryWorker)
 	p.mu.Unlock()
 
-	for idx, tok := range p.cfg.MultiTokens {
-		// Small startup stagger prevents concurrent auth bursts on cold PaaS starts.
-		select {
-		case <-poolCtx.Done():
-			return poolCtx.Err()
-		case <-time.After(150 * time.Millisecond):
-		}
-
-		id := fmt.Sprintf("bot-%d", idx+1)
-		w, err := p.startBotWorker(poolCtx, id, tok)
-		if err != nil {
-			p.log.Warn("Worker bot failed to start; skipping", zap.String("worker", id), zap.Error(err))
-			continue
-		}
-		p.mu.Lock()
-		p.botWorkers = append(p.botWorkers, w)
-		p.mu.Unlock()
-	}
-
 	p.ready.Store(true)
-	p.log.Info("Telegram bot pool started (0-4 GB ready)",
-		zap.Int("bot_workers", len(p.botWorkers)),
+	p.log.Info("Primary bot ready; HTTP server marked healthy (0-4 GB)",
+		zap.Int("extra_multi_tokens", len(p.cfg.MultiTokens)),
 		zap.Int("file_pool_size", p.cfg.TGFilePoolSize),
 	)
+
+	if len(p.cfg.MultiTokens) > 0 {
+		p.startMultiTokensAsync(poolCtx, p.cfg.MultiTokens)
+	}
 	return nil
+}
+
+func (p *Pool) startMultiTokensAsync(ctx context.Context, tokens []string) {
+	const maxConcurrentLogins = 4
+	sem := make(chan struct{}, maxConcurrentLogins)
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		var loginWG sync.WaitGroup
+		for idx, tok := range tokens {
+			select {
+			case <-ctx.Done():
+				loginWG.Wait()
+				return
+			case <-time.After(150 * time.Millisecond):
+			}
+
+			select {
+			case <-ctx.Done():
+				loginWG.Wait()
+				return
+			case sem <- struct{}{}:
+			}
+
+			loginWG.Add(1)
+			go func(i int, token string) {
+				defer loginWG.Done()
+				defer func() { <-sem }()
+
+				id := fmt.Sprintf("bot-%d", i+1)
+				w, err := p.startBotWorker(ctx, id, token)
+				if err != nil {
+					if !errors.Is(err, context.Canceled) {
+						p.log.Warn("Worker bot failed to start; skipping", zap.String("worker", id), zap.Error(err))
+					}
+					return
+				}
+				p.mu.Lock()
+				p.botWorkers = append(p.botWorkers, w)
+				total := len(p.botWorkers)
+				p.mu.Unlock()
+				p.log.Info("MULTI_TOKENS pool updated", zap.String("added", id), zap.Int("total_bots", total))
+			}(idx, tok)
+		}
+		loginWG.Wait()
+		p.log.Info("Telegram multi-bot pool warmup finished", zap.Int("bot_workers", p.HealthyBotCount()))
+	}()
 }
 
 // Stop shuts down all Telegram clients gracefully.

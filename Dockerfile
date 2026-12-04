@@ -25,7 +25,8 @@ COPY --from=builder --chown=65532:65532 /data /data
 
 ENV PORT=8080 \
     DATA_DIR=/data \
-    SESSION_DIR=/data/sessions
+    SESSION_DIR=/data/sessions \
+    GOMEMLIMIT=384MiB
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

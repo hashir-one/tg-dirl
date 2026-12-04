@@ -22,6 +22,7 @@ type RemoteNodeStatus struct {
 	Healthy       bool      `json:"healthy"`
 	Ready         bool      `json:"ready"`
 	Mode          string    `json:"mode"`
+	BotWorkers    int       `json:"bot_workers"`
 	ActiveStreams int64     `json:"active_streams"`
 	LatencyMS     int64     `json:"latency_ms"`
 	LastChecked   time.Time `json:"last_checked,omitempty"`
@@ -172,10 +173,12 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 		Status        string `json:"status"`
 		Ready         *bool  `json:"ready"`
 		Mode          string `json:"mode"`
+		BotWorkers    int    `json:"bot_workers"`
 		ActiveStreams int64  `json:"active_streams"`
 	}
 	if jErr := json.Unmarshal(body, &payload); jErr == nil {
 		st.Mode = payload.Mode
+		st.BotWorkers = payload.BotWorkers
 		st.ActiveStreams = payload.ActiveStreams
 		if payload.Ready != nil {
 			st.Ready = *payload.Ready
