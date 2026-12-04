@@ -47,3 +47,45 @@ func TestStoreRecentFilesBandwidthAndLogs(t *testing.T) {
 		t.Fatalf("unexpected bandwidth series=%+v avg=%v", pts, avg)
 	}
 }
+
+func TestNodePoolLeastLoadedAndLoopGuard(t *testing.T) {
+	np := NewNodePool(func() string { return "https://main.example" }, []string{
+		"https://main.example/",
+		"https://worker-a.example/",
+		"https://worker-b.example",
+	})
+
+	statuses := np.Statuses()
+	if len(statuses) != 2 {
+		t.Fatalf("expected main.example filtered out and 2 workers tracked, got %d", len(statuses))
+	}
+
+	np.mu.Lock()
+	np.statuses["https://worker-a.example"] = RemoteNodeStatus{
+		URL:           "https://worker-a.example",
+		Healthy:       true,
+		Ready:         true,
+		ActiveStreams: 4,
+		SupportsLarge: true,
+	}
+	np.statuses["https://worker-b.example"] = RemoteNodeStatus{
+		URL:           "https://worker-b.example",
+		Healthy:       true,
+		Ready:         true,
+		ActiveStreams: 1,
+		SupportsLarge: false,
+	}
+	np.mu.Unlock()
+
+	// Small file routes to least-loaded worker-b.
+	target, ok := np.PickRedirectTarget(100, 2000, false, 0)
+	if !ok || target != "https://worker-b.example" {
+		t.Fatalf("expected least-loaded worker-b, got %q ok=%v", target, ok)
+	}
+
+	// Large file only routes to supports_large=true worker-a.
+	targetLarge, ok := np.PickRedirectTarget(5000, 2000, false, 0)
+	if !ok || targetLarge != "https://worker-a.example" {
+		t.Fatalf("expected large-capable worker-a, got %q ok=%v", targetLarge, ok)
+	}
+}

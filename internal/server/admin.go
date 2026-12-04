@@ -32,6 +32,7 @@ type AdminPool interface {
 	Snapshots() []tginternal.WorkerSnapshot
 	PingWorkers(ctx context.Context) []tginternal.WorkerPing
 	ClearWorkerCooldown(id string) bool
+	HasUserWorkers() bool
 }
 
 // CacheController exposes chunk cache telemetry and runtime resizing.
@@ -80,11 +81,14 @@ func (l *loginLimiter) record(ip string, success bool, now time.Time) {
 	l.attempts[ip] = a
 }
 
-// AttachAdmin wires live telemetry, worker management, and cache controls onto Server.
-func (s *Server) AttachAdmin(st *state.Store, pool AdminPool, cacheCtrl CacheController) {
+// AttachAdmin wires live telemetry, worker management, remote nodes, and cache controls onto Server.
+func (s *Server) AttachAdmin(st *state.Store, pool AdminPool, cacheCtrl CacheController, nodes ...*state.NodePool) {
 	s.state = st
 	s.adminPool = pool
 	s.cacheCtrl = cacheCtrl
+	if len(nodes) > 0 && nodes[0] != nil {
+		s.nodes = nodes[0]
+	}
 }
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, _ *http.Request) {
@@ -221,10 +225,19 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
 		entries, capMB, hits, misses = s.cacheCtrl.CacheStats()
 	}
 
+	var remoteNodes []state.RemoteNodeStatus
+	if s.nodes != nil {
+		remoteNodes = s.nodes.Statuses()
+	} else {
+		remoteNodes = []state.RemoteNodeStatus{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":                  s.isReady(),
 		"uptime_sec":             int64(time.Since(s.startedAt).Seconds()),
 		"brand_name":             s.cfg.GetBrandName(),
+		"bot_mode":               map[bool]string{true: "worker", false: "full"}[s.cfg.IsWorkerMode()],
+		"worker_routing_mode":    s.cfg.GetWorkerRoutingMode(),
 		"maintenance_mode":       s.cfg.IsMaintenanceMode(),
 		"max_concurrent_streams": s.cfg.GetMaxConcurrentStreams(),
 		"max_streams_per_ip":     s.cfg.GetMaxStreamsPerIP(),
@@ -236,6 +249,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, _ *http.Request) {
 		"live_bps":         liveBPS,
 		"bandwidth_series": bwSeries,
 		"workers":          workers,
+		"remote_workers":   remoteNodes,
 		"active_ips":       activeIPs,
 		"cache": map[string]any{
 			"entries":     entries,
@@ -276,6 +290,14 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	if s.cacheCtrl != nil {
 		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
 	}
+	if s.nodes != nil {
+		s.nodes.SetNodes(updated.WorkerNodes)
+		go func() {
+			pCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			s.nodes.ProbeAll(pCtx)
+		}()
+	}
 	s.log.Info("Runtime settings updated via Admin Panel",
 		zap.String("routing", updated.UserSessionRouting),
 		zap.Int("prefetch", updated.StreamPrefetchChunks),
@@ -297,6 +319,9 @@ func (s *Server) handleAdminResetSettings(w http.ResponseWriter, _ *http.Request
 	if s.cacheCtrl != nil {
 		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
 	}
+	if s.nodes != nil {
+		s.nodes.SetNodes(updated.WorkerNodes)
+	}
 	s.log.Info("Runtime settings reset to env defaults via Admin Panel")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"runtime":    updated,
@@ -312,6 +337,15 @@ func (s *Server) handleAdminPingWorkers(w http.ResponseWriter, r *http.Request) 
 	}
 	res := s.adminPool.PingWorkers(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"results": res})
+}
+
+func (s *Server) handleAdminProbeRemoteWorkers(w http.ResponseWriter, r *http.Request) {
+	if s.nodes == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"remote_workers": []any{}})
+		return
+	}
+	res := s.nodes.ProbeAll(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"remote_workers": res})
 }
 
 func (s *Server) handleAdminClearCooldown(w http.ResponseWriter, r *http.Request) {

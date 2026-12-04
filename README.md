@@ -53,7 +53,18 @@ go run ./cmd/bot
 
 > **Tip for Koyeb ephemeral containers:** Runtime edits in `/admin` apply immediately while running. Use **Export .env (Koyeb/VPS)** inside the Admin Settings tab to copy any updated values back into Koyeb's dashboard if you don't attach a persistent volume.
 
-### 4. Local Docker Compose
+### 4. Distributed Worker Nodes (Multi-Koyeb / Offloading)
+Scale `<= 2 GB` bandwidth across extra free Koyeb containers or VPS nodes without database sync:
+1. Deploy extra container(s) from the same repo with:
+   - **`BOT_MODE=worker`** (HTTP streaming + `/watch` only, disables Telegram update polling)
+   - Exact **same `SECRET_KEY` and `LOG_CHANNEL`** as your main server
+   - A **separate `BOT_TOKEN`** promoted to Admin in `LOG_CHANNEL`
+2. On your main server (via Env Vars or live inside **`/admin` → Settings → Remote Worker Nodes**):
+   - **`WORKER_NODES=https://worker1.koyeb.app,https://worker2.koyeb.app`**
+   - **`WORKER_ROUTING_MODE=mirror`** (adds fast mirror URLs for Aria2/IDM) **or `redirect`** (health-checked `307` least-loaded balancing across online workers; `> 2 GB` files automatically stay pinned on servers with `USER_SESSION_STRING`)
+   - **`WORKER_INCLUDE_SELF=false`** (set `true` to include main server in redirect pool)
+
+### 5. Local Docker Compose
 ```bash
 docker compose up -d --build
 ```

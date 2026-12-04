@@ -129,6 +129,7 @@ func runServer(envPath string) error {
 	defer stop()
 
 	st := state.NewStore(cfg.DataDir, logSink)
+	nodePool := state.NewNodePool(cfg.GetBaseURL, cfg.GetWorkerNodes())
 	signer := tgcrypto.NewSigner(cfg.SecretKey)
 	dispatcher := tg.NewUpdateDispatcher()
 	pool := tginternal.NewPool(cfg, log, dispatcher)
@@ -138,8 +139,13 @@ func runServer(envPath string) error {
 	streamer.SetBandwidthHook(st.Bandwidth.Record)
 
 	httpSrv := server.NewServer(cfg, log, signer, resolver, streamer, pool.Ready)
-	httpSrv.AttachAdmin(st, pool, streamer)
-	_ = bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, dispatcher)
+	httpSrv.AttachAdmin(st, pool, streamer, nodePool)
+	if cfg.IsWorkerMode() {
+		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
+	} else {
+		nodePool.Start(ctx)
+		_ = bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)
+	}
 
 	httpErrCh := make(chan error, 1)
 	go func() {

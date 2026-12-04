@@ -46,6 +46,7 @@ type Handler struct {
 	signer   *tgcrypto.Signer
 	stats    StatsProvider
 	state    *state.Store
+	nodes    *state.NodePool
 
 	limitersMu   sync.Mutex
 	limiters     *lru.Cache[int64, *rate.Limiter]
@@ -61,6 +62,7 @@ func NewHandler(
 	signer *tgcrypto.Signer,
 	stats StatsProvider,
 	st *state.Store,
+	nodes *state.NodePool,
 	dispatcher tg.UpdateDispatcher,
 ) *Handler {
 	limCache, _ := lru.New[int64, *rate.Limiter](10000)
@@ -72,6 +74,7 @@ func NewHandler(
 		signer:      signer,
 		stats:       stats,
 		state:       st,
+		nodes:       nodes,
 		limiters:    limCache,
 		lastRateLim: cfg.GetUserRateLimitPerMin(),
 	}
@@ -227,6 +230,19 @@ func (h *Handler) handleStats(ctx context.Context, senderID int64, e tg.Entities
 			extra = " [premium]"
 		}
 		fmt.Fprintf(&sb, "- %s (%s%s): %s, active=%d\n", w.ID, w.Kind, extra, status, w.ActiveStreams)
+	}
+	if h.nodes != nil {
+		remotes := h.nodes.Statuses()
+		if len(remotes) > 0 {
+			fmt.Fprintf(&sb, "\nRemote Worker Nodes (%s):\n", h.cfg.GetWorkerRoutingMode())
+			for _, rn := range remotes {
+				if rn.Healthy {
+					fmt.Fprintf(&sb, "- %s: online (%dms, active=%d, >2GB=%t)\n", rn.URL, rn.LatencyMS, rn.ActiveStreams, rn.SupportsLarge)
+				} else {
+					fmt.Fprintf(&sb, "- %s: offline (%s)\n", rn.URL, rn.Error)
+				}
+			}
+		}
 	}
 
 	_, err := h.replySender(e, u).Text(ctx, sb.String())
@@ -431,12 +447,13 @@ func (h *Handler) processBatchMedia(ctx context.Context, senderID int64, targets
 }
 
 type generatedLink struct {
-	Meta        *tginternal.FileMeta
-	Token       string
-	DownloadURL string
-	StreamURL   string
-	WatchURL    string
-	TierLabel   string
+	Meta               *tginternal.FileMeta
+	Token              string
+	DownloadURL        string
+	StreamURL          string
+	WatchURL           string
+	MirrorDownloadURLs []string
+	TierLabel          string
 }
 
 func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg *tg.Message, e tg.Entities) (*generatedLink, string, error) {
@@ -522,13 +539,24 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 		})
 	}
 
+	var mirrorURLs []string
+	if h.nodes != nil && h.cfg.GetWorkerRoutingMode() == "mirror" {
+		for _, mBase := range h.nodes.HealthyMirrors(meta.Size, threshold) {
+			mirrorURLs = append(mirrorURLs, fmt.Sprintf("%s/dl/%s/%s", mBase, token, escapedName))
+			if len(mirrorURLs) >= 3 {
+				break
+			}
+		}
+	}
+
 	return &generatedLink{
-		Meta:        meta,
-		Token:       token,
-		DownloadURL: dlURL,
-		StreamURL:   streamURL,
-		WatchURL:    watchURL,
-		TierLabel:   tierLabel,
+		Meta:               meta,
+		Token:              token,
+		DownloadURL:        dlURL,
+		StreamURL:          streamURL,
+		WatchURL:           watchURL,
+		MirrorDownloadURLs: mirrorURLs,
+		TierLabel:          tierLabel,
 	}, "", nil
 }
 
@@ -566,13 +594,20 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 	if h.cfg.WatchPlayerEnabled() {
 		textOpts = append(textOpts, styling.Plain("\n\nWatch Online:\n"), styling.Code(res.WatchURL))
 	}
+	if len(res.MirrorDownloadURLs) > 0 {
+		textOpts = append(textOpts, styling.Plain("\n\nFast Worker Mirrors (Aria2 / IDM):"))
+		for idx, mu := range res.MirrorDownloadURLs {
+			textOpts = append(textOpts, styling.Plain(fmt.Sprintf("\n• Mirror %d: ", idx+1)), styling.Code(mu))
+		}
+	}
 
 	baseURL := h.cfg.GetBaseURL()
 	builder := h.replySender(e, u).NoWebpage()
 	// Telegram rejects non-HTTPS URLs inside KeyboardButtonURL with BUTTON_URL_INVALID.
 	if strings.HasPrefix(baseURL, "https://") {
+		var rows []tg.KeyboardInlineButtonRow
 		if h.cfg.WatchPlayerEnabled() {
-			builder = builder.Markup(markup.InlineKeyboard(
+			rows = append(rows,
 				markup.InlineButtonRow(
 					markup.URL("Watch Online", res.WatchURL),
 					markup.URL("Download (IDM / FDM)", res.DownloadURL),
@@ -580,15 +615,25 @@ func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *
 				markup.InlineButtonRow(
 					markup.URL("Direct Stream", res.StreamURL),
 				),
-			))
+			)
 		} else {
-			builder = builder.Markup(markup.InlineKeyboard(
+			rows = append(rows,
 				markup.InlineButtonRow(
 					markup.URL("Download (IDM / FDM)", res.DownloadURL),
 					markup.URL("Direct Stream", res.StreamURL),
 				),
-			))
+			)
 		}
+		var mirrorBtns []tg.KeyboardInlineButton
+		for idx, mu := range res.MirrorDownloadURLs {
+			if strings.HasPrefix(mu, "https://") && idx < 2 {
+				mirrorBtns = append(mirrorBtns, markup.URL(fmt.Sprintf("Mirror %d (IDM)", idx+1), mu))
+			}
+		}
+		if len(mirrorBtns) > 0 {
+			rows = append(rows, markup.InlineButtonRow(mirrorBtns...))
+		}
+		builder = builder.Markup(markup.InlineKeyboard(rows...))
 	}
 
 	_, err = builder.StyledText(ctx, textOpts...)

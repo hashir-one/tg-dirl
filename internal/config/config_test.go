@@ -81,4 +81,19 @@ func TestLoadPersistAndApplyRuntimePatch(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tmpDir, settingsFileName)); err != nil {
 		t.Fatalf("expected settings.json on disk: %v", err)
 	}
+
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("BOT_MODE", "worker")
+	t.Setenv("WORKER_NODES", "https://w1.koyeb.app/, https://w2.koyeb.app")
+	t.Setenv("WORKER_ROUTING_MODE", "redirect")
+	cfgWorker, err := Load("")
+	if err != nil {
+		t.Fatalf("worker mode Load failed: %v", err)
+	}
+	if !cfgWorker.IsWorkerMode() {
+		t.Fatalf("expected IsWorkerMode=true")
+	}
+	if len(cfgWorker.GetWorkerNodes()) != 2 || cfgWorker.GetWorkerNodes()[0] != "https://w1.koyeb.app" {
+		t.Fatalf("unexpected normalized worker nodes: %v", cfgWorker.GetWorkerNodes())
+	}
 }

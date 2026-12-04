@@ -37,9 +37,12 @@ type RuntimeSettings struct {
 	AllowedUsers         []int64 `json:"allowed_users"`
 	BannedUsers          []int64 `json:"banned_users"`
 	BrandName            string  `json:"brand_name"`
-	EnableWatchPlayer    bool    `json:"enable_watch_player"`
-	EnableBatchLinks     bool    `json:"enable_batch_links"`
-	MaintenanceMode      bool    `json:"maintenance_mode"`
+	EnableWatchPlayer    bool     `json:"enable_watch_player"`
+	EnableBatchLinks     bool     `json:"enable_batch_links"`
+	MaintenanceMode      bool     `json:"maintenance_mode"`
+	WorkerNodes          []string `json:"worker_nodes"`
+	WorkerRoutingMode    string   `json:"worker_routing_mode"`
+	WorkerIncludeSelf    bool     `json:"worker_include_self"`
 }
 
 // RuntimePatch updates any non-nil runtime field atomically.
@@ -59,11 +62,14 @@ type RuntimePatch struct {
 	AllowedUsers         *[]int64 `json:"allowed_users,omitempty"`
 	BannedUsers          *[]int64 `json:"banned_users,omitempty"`
 	BrandName            *string  `json:"brand_name,omitempty"`
-	EnableWatchPlayer    *bool    `json:"enable_watch_player,omitempty"`
-	EnableBatchLinks     *bool    `json:"enable_batch_links,omitempty"`
-	MaintenanceMode      *bool    `json:"maintenance_mode,omitempty"`
-	AdminUser            *string  `json:"admin_user,omitempty"`
-	NewAdminPassword     *string  `json:"new_admin_password,omitempty"`
+	EnableWatchPlayer    *bool     `json:"enable_watch_player,omitempty"`
+	EnableBatchLinks     *bool     `json:"enable_batch_links,omitempty"`
+	MaintenanceMode      *bool     `json:"maintenance_mode,omitempty"`
+	WorkerNodes          *[]string `json:"worker_nodes,omitempty"`
+	WorkerRoutingMode    *string   `json:"worker_routing_mode,omitempty"`
+	WorkerIncludeSelf    *bool     `json:"worker_include_self,omitempty"`
+	AdminUser            *string   `json:"admin_user,omitempty"`
+	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
 }
 
 // BootSummary returns read-only/masked bootstrap config for the Admin UI.
@@ -76,6 +82,7 @@ type BootSummary struct {
 	UserSessionCount    int    `json:"user_session_count"`
 	TGFilePoolSize      int    `json:"tg_file_pool_size"`
 	Port                string `json:"port"`
+	BotMode             string `json:"bot_mode"`
 	SessionDir          string `json:"session_dir"`
 	DataDir             string `json:"data_dir"`
 	SecretMode          string `json:"secret_mode"`
@@ -278,6 +285,16 @@ func (c *Config) applyRuntimeLocked(rt *RuntimeSettings) error {
 	c.EnableWatchPlayer = rt.EnableWatchPlayer
 	c.EnableBatchLinks = rt.EnableBatchLinks
 	c.MaintenanceMode = rt.MaintenanceMode
+	if rt.WorkerNodes != nil {
+		c.WorkerNodes = NormalizeWorkerNodes(rt.WorkerNodes)
+	}
+	wMode := strings.ToLower(strings.TrimSpace(rt.WorkerRoutingMode))
+	if wMode == "mirror" || wMode == "redirect" || wMode == "off" {
+		c.WorkerRoutingMode = wMode
+	} else if wMode != "" {
+		return fmt.Errorf("invalid worker_routing_mode %q", rt.WorkerRoutingMode)
+	}
+	c.WorkerIncludeSelf = rt.WorkerIncludeSelf
 	return nil
 }
 
@@ -312,6 +329,18 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		EnableWatchPlayer:    c.EnableWatchPlayer,
 		EnableBatchLinks:     c.EnableBatchLinks,
 		MaintenanceMode:      c.MaintenanceMode,
+		WorkerNodes:          cloneStringSlice(c.WorkerNodes),
+		WorkerRoutingMode:    c.effectiveWorkerRoutingLocked(),
+		WorkerIncludeSelf:    c.WorkerIncludeSelf,
+	}
+}
+
+func (c *Config) effectiveWorkerRoutingLocked() string {
+	switch c.WorkerRoutingMode {
+	case "redirect", "off":
+		return c.WorkerRoutingMode
+	default:
+		return "mirror"
 	}
 }
 
@@ -429,6 +458,19 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	}
 	if p.MaintenanceMode != nil {
 		next.MaintenanceMode = *p.MaintenanceMode
+	}
+	if p.WorkerNodes != nil {
+		next.WorkerNodes = NormalizeWorkerNodes(*p.WorkerNodes)
+	}
+	if p.WorkerRoutingMode != nil {
+		rm := strings.ToLower(strings.TrimSpace(*p.WorkerRoutingMode))
+		if rm != "mirror" && rm != "redirect" && rm != "off" {
+			return next, errors.New("worker_routing_mode must be mirror, redirect, or off")
+		}
+		next.WorkerRoutingMode = rm
+	}
+	if p.WorkerIncludeSelf != nil {
+		next.WorkerIncludeSelf = *p.WorkerIncludeSelf
 	}
 
 	if err := c.applyRuntimeLocked(&next); err != nil {
@@ -653,6 +695,30 @@ func (c *Config) SetMaintenance(enabled bool) error {
 	return c.saveCurrentLocked()
 }
 
+func (c *Config) IsWorkerMode() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.EqualFold(c.BotMode, "worker")
+}
+
+func (c *Config) GetWorkerNodes() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneStringSlice(c.WorkerNodes)
+}
+
+func (c *Config) GetWorkerRoutingMode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveWorkerRoutingLocked()
+}
+
+func (c *Config) GetWorkerIncludeSelf() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.WorkerIncludeSelf
+}
+
 func (c *Config) IsOwner(userID int64) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -738,6 +804,7 @@ func (c *Config) GetBootSummary() BootSummary {
 		UserSessionCount:    len(c.UserSessionStrings),
 		TGFilePoolSize:      c.TGFilePoolSize,
 		Port:                c.Port,
+		BotMode:             c.effectiveBotModeLocked(),
 		SessionDir:          c.SessionDir,
 		DataDir:             c.DataDir,
 		SecretMode:          secretMode,
@@ -769,7 +836,44 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "ENABLE_WATCH_PLAYER=%t\n", rt.EnableWatchPlayer)
 	fmt.Fprintf(&sb, "ENABLE_BATCH_LINKS=%t\n", rt.EnableBatchLinks)
 	fmt.Fprintf(&sb, "MAINTENANCE_MODE=%t\n", rt.MaintenanceMode)
+	fmt.Fprintf(&sb, "WORKER_NODES=%s\n", strings.Join(rt.WorkerNodes, ","))
+	fmt.Fprintf(&sb, "WORKER_ROUTING_MODE=%s\n", rt.WorkerRoutingMode)
+	fmt.Fprintf(&sb, "WORKER_INCLUDE_SELF=%t\n", rt.WorkerIncludeSelf)
 	return sb.String()
+}
+
+func (c *Config) effectiveBotModeLocked() string {
+	if strings.EqualFold(c.BotMode, "worker") {
+		return "worker"
+	}
+	return "full"
+}
+
+// NormalizeWorkerNodes trims, validates HTTP/HTTPS scheme, strips trailing slashes, and deduplicates URLs.
+func NormalizeWorkerNodes(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, u := range raw {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if u == "" || (!strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	return out
+}
+
+func cloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }
 
 func maskMiddle(v string) string {

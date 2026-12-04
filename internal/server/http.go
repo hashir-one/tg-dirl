@@ -54,6 +54,7 @@ type Server struct {
 	state     *state.Store
 	adminPool AdminPool
 	cacheCtrl CacheController
+	nodes     *state.NodePool
 	loginLim  *loginLimiter
 
 	httpServer *http.Server
@@ -120,6 +121,7 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /admin/api/settings/reset", s.requireAdmin(s.handleAdminResetSettings))
 	mux.HandleFunc("POST /admin/api/workers/ping", s.requireAdmin(s.handleAdminPingWorkers))
 	mux.HandleFunc("POST /admin/api/workers/{id}/clear-cooldown", s.requireAdmin(s.handleAdminClearCooldown))
+	mux.HandleFunc("POST /admin/api/remote-workers/probe", s.requireAdmin(s.handleAdminProbeRemoteWorkers))
 	mux.HandleFunc("GET /admin/api/files", s.requireAdmin(s.handleAdminListFiles))
 	mux.HandleFunc("DELETE /admin/api/files/{msgID}", s.requireAdmin(s.handleAdminDeleteFile))
 	mux.HandleFunc("GET /admin/api/logs", s.requireAdmin(s.handleAdminLogs))
@@ -199,8 +201,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}
+	supportsLarge := false
+	if s.adminPool != nil {
+		supportsLarge = s.adminPool.HasUserWorkers()
+	}
+	mode := "full"
+	if s.cfg.IsWorkerMode() {
+		mode = "worker"
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":         map[bool]string{true: "ok", false: "starting"}[ready],
+		"ready":          ready,
+		"mode":           mode,
+		"supports_large": supportsLarge,
 		"active_streams": s.activeStreams.Load(),
 		"uptime_sec":     int64(time.Since(s.startedAt).Seconds()),
 	})
@@ -243,6 +256,10 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			}
 			s.log.Warn("Metadata lookup failed", zap.Int("msg_id", msgID), zap.Error(err))
 			http.Error(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
+			return
+		}
+
+		if s.maybeRedirectWorker(w, r, meta) {
 			return
 		}
 
@@ -381,6 +398,27 @@ func extractClientIP(r *http.Request) string {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, meta *tginternal.FileMeta) bool {
+	if s.cfg.IsWorkerMode() || s.nodes == nil || meta == nil {
+		return false
+	}
+	if s.cfg.GetWorkerRoutingMode() != "redirect" {
+		return false
+	}
+	if r.URL.Query().Get("local") == "1" || isPreviewCrawler(r.UserAgent()) {
+		return false
+	}
+	target, ok := s.nodes.PickRedirectTarget(meta.Size, s.cfg.GetLargeFileThreshold(), s.cfg.GetWorkerIncludeSelf(), s.activeStreams.Load())
+	if !ok {
+		return false
+	}
+	dest := strings.TrimRight(target, "/") + r.URL.EscapedPath()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-TgDirl-Routed", target)
+	http.Redirect(w, r, dest, http.StatusTemporaryRedirect)
+	return true
 }
 
 func isPreviewCrawler(ua string) bool {

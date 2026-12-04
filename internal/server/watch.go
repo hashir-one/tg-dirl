@@ -44,6 +44,10 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.maybeRedirectWorker(w, r, meta) {
+		return
+	}
+
 	baseURL := s.requestBaseURL(r)
 	escapedName := url.PathEscape(meta.FileName)
 	streamURL := fmt.Sprintf("%s/stream/%s/%s", baseURL, token, escapedName)

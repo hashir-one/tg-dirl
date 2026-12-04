@@ -471,10 +471,14 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 		WithServerErrorRetries(2).
 		WithExempt(tg.UploadGetFileRequestTypeID)
 
-	gaps := updates.New(updates.Config{
-		Handler: p.dispatcher,
-		Logger:  logzap.New(p.log.Named("gaps")),
-	})
+	workerOnly := p.cfg.IsWorkerMode()
+	var gaps *updates.Manager
+	if !workerOnly {
+		gaps = updates.New(updates.Config{
+			Handler: p.dispatcher,
+			Logger:  logzap.New(p.log.Named("gaps")),
+		})
+	}
 
 	w := &Worker{
 		ID:          "bot-primary",
@@ -485,12 +489,15 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 	opts := telegram.Options{
 		Logger:            logzap.New(p.log.Named("primary")),
 		SessionStorage:    p.sessionStorage("primary"),
-		UpdateHandler:     gaps,
+		NoUpdates:         workerOnly,
 		Resolver:          dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
 		FilePoolSize:      int64(p.cfg.TGFilePoolSize),
 		FileDCRegularOnly: true,
 		MigrationTimeout:  45 * time.Second,
 		Middlewares:       []telegram.Middleware{waiter},
+	}
+	if gaps != nil {
+		opts.UpdateHandler = gaps
 	}
 	client := telegram.NewClient(p.cfg.APIID, p.cfg.APIHash, opts)
 	w.Client = client
@@ -520,9 +527,14 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 					zap.Int64("bot_id", self.ID),
 					zap.String("username", self.Username),
 					zap.Int64("log_channel_id", ch.ChannelID),
+					zap.Bool("worker_only", workerOnly),
 				)
 				readyCh <- nil
 
+				if workerOnly {
+					<-ctx.Done()
+					return nil
+				}
 				return gaps.Run(ctx, client.API(), self.ID, updates.AuthOptions{
 					IsBot:  true,
 					Forget: true,

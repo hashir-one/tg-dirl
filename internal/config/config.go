@@ -35,6 +35,7 @@ type Config struct {
 	UserSessionStrings []string
 	LogChannel      string
 	Port            string
+	BotMode         string // "full" (default) or "worker"
 	SessionDir      string
 	DataDir         string
 	TGFilePoolSize  int
@@ -71,6 +72,9 @@ type Config struct {
 	EnableWatchPlayer          bool
 	EnableBatchLinks           bool
 	MaintenanceMode            bool
+	WorkerNodes                []string
+	WorkerRoutingMode          string // "mirror" (default), "redirect", or "off"
+	WorkerIncludeSelf          bool
 
 	// Baseline snapshot captured from env/.env before settings.json overlay
 	envDefaults *RuntimeSettings
@@ -128,6 +132,7 @@ func Load(envFile string) (*Config, error) {
 		LogChannel:                 strings.TrimSpace(os.Getenv("LOG_CHANNEL")),
 		LogDropAuthor:              getEnvBool("LOG_DROP_AUTHOR", false),
 		Port:                       strings.TrimSpace(getEnvDefault("PORT", "8080")),
+		BotMode:                    strings.ToLower(getEnvDefault("BOT_MODE", "full")),
 		SessionDir:                 strings.TrimSpace(os.Getenv("SESSION_DIR")),
 		DataDir:                    strings.TrimSpace(os.Getenv("DATA_DIR")),
 		AdminUser:                  getEnvDefault("ADMIN_USER", "admin"),
@@ -144,6 +149,9 @@ func Load(envFile string) (*Config, error) {
 		EnableWatchPlayer:          getEnvBool("ENABLE_WATCH_PLAYER", true),
 		EnableBatchLinks:           getEnvBool("ENABLE_BATCH_LINKS", true),
 		MaintenanceMode:            getEnvBool("MAINTENANCE_MODE", false),
+		WorkerNodes:                NormalizeWorkerNodes(splitList(os.Getenv("WORKER_NODES"))),
+		WorkerRoutingMode:          strings.ToLower(getEnvDefault("WORKER_ROUTING_MODE", "mirror")),
+		WorkerIncludeSelf:          getEnvBool("WORKER_INCLUDE_SELF", false),
 	}
 
 	if rawID := strings.TrimSpace(os.Getenv("API_ID")); rawID != "" {
@@ -198,6 +206,12 @@ func Load(envFile string) (*Config, error) {
 		cfg.SecretKey = []byte(secret)
 	}
 
+	if cfg.BotMode != "full" && cfg.BotMode != "worker" {
+		return nil, fmt.Errorf("invalid BOT_MODE %q (expected full or worker)", cfg.BotMode)
+	}
+	if cfg.WorkerRoutingMode != "mirror" && cfg.WorkerRoutingMode != "redirect" && cfg.WorkerRoutingMode != "off" {
+		return nil, fmt.Errorf("invalid WORKER_ROUTING_MODE %q (expected mirror, redirect, or off)", cfg.WorkerRoutingMode)
+	}
 	if cfg.UserSessionRouting != "above_2gb" && cfg.UserSessionRouting != "all" {
 		return nil, fmt.Errorf("invalid USER_SESSION_ROUTING %q (expected above_2gb or all)", cfg.UserSessionRouting)
 	}
