@@ -99,6 +99,7 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		"SHA-256: abc123def456...",
 		"goldSweep",
 		"glass-panel",
+		`data-theme="light"`,
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)

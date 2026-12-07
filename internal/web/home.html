@@ -1,12 +1,33 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#050507">
+  <meta name="theme-color" id="metaThemeColor" content="#f5f2eb">
   <title>__TITLE_BRAND__ — Streaming System &amp; Releases</title>
   <style>
-    :root {
+    :root, [data-theme="light"] {
+      --bg: #f5f2eb;
+      --bg-elev: rgba(255, 255, 255, 0.72);
+      --glass: rgba(255, 255, 255, 0.62);
+      --glass-strong: rgba(255, 255, 255, 0.86);
+      --glass-hover: rgba(255, 255, 255, 0.96);
+      --border: rgba(15, 23, 42, 0.09);
+      --border-soft: rgba(15, 23, 42, 0.06);
+      --border-gold: rgba(180, 134, 24, 0.38);
+      --specular: rgba(255, 255, 255, 0.96);
+      --text: #111827;
+      --text-soft: #334155;
+      --muted: #64748b;
+      --gold-bright: #966a08;
+      --gold: #c69622;
+      --gold-deep: #7a5607;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --shadow: 0 22px 54px rgba(17, 24, 39, 0.08);
+    }
+
+    [data-theme="dark"] {
       --bg: #050507;
       --bg-elev: rgba(14, 14, 19, 0.72);
       --glass: rgba(255, 255, 255, 0.042);
@@ -27,28 +48,7 @@
       --shadow: 0 28px 68px rgba(0, 0, 0, 0.65);
     }
 
-    [data-theme="light"] {
-      --bg: #f3f0e8;
-      --bg-elev: rgba(255, 255, 255, 0.78);
-      --glass: rgba(255, 255, 255, 0.66);
-      --glass-strong: rgba(255, 255, 255, 0.88);
-      --glass-hover: rgba(255, 255, 255, 0.94);
-      --border: rgba(15, 23, 42, 0.11);
-      --border-soft: rgba(15, 23, 42, 0.07);
-      --border-gold: rgba(180, 134, 24, 0.45);
-      --specular: rgba(255, 255, 255, 0.92);
-      --text: #111827;
-      --text-soft: #334155;
-      --muted: #64748b;
-      --gold-bright: #9c7212;
-      --gold: #b88a1e;
-      --gold-deep: #7a5607;
-      --ok: #16a34a;
-      --warn: #d97706;
-      --shadow: 0 24px 54px rgba(15, 23, 42, 0.10);
-    }
-
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body {
       width: 100%;
       max-width: 100vw;
@@ -877,11 +877,13 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
+    .swipe-hint { display: none; font-size: 0.72rem; color: var(--gold-bright); font-weight: 700; letter-spacing: 0.04em; }
+
     @media (max-width: 1080px) {
       .poster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     }
     @media (max-width: 920px) {
-      .hero-grid { grid-template-columns: 1fr; }
+      .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 22px; }
       .telemetry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .tele-cell:nth-child(2) { border-right: none; }
       .tele-cell:nth-child(-n+2) { border-bottom: 1px solid var(--border-soft); }
@@ -894,28 +896,93 @@
       .top-nav { display: none; }
     }
     @media (max-width: 600px) {
-      .container { padding: 0 14px; }
-      .topbar-inner { gap: 8px; }
+      .container { padding: 0 15px; }
+      .topbar-inner { min-height: 56px; gap: 8px; }
+      .brand { font-size: 1rem; gap: 9px; }
+      .brand-logo { width: 32px; height: 32px; border-radius: 9px; }
       .ver-pill { display: none; }
-      .btn-dl-compact { padding: 0 11px; font-size: 0.78rem; }
+      .icon-toggle { width: 38px; height: 38px; }
+      .btn-dl-compact { height: 38px; padding: 0 12px; font-size: 0.8rem; }
+
+      .hero { padding: 20px 0 18px; }
+      .kicker-line { font-size: 0.7rem; margin-bottom: 10px; }
+      h1 { font-size: clamp(1.8rem, 7.6vw, 2.3rem); margin-bottom: 10px; }
+      .hero-desc { font-size: 0.93rem; line-height: 1.54; margin-bottom: 18px; }
+      .cta-group { flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 14px; }
       .btn-dl-hero:not(.btn-dl-compact) {
         width: 100%;
         max-width: 100%;
+        min-height: 48px;
         padding: 12px 14px;
         gap: 8px;
-        font-size: 0.88rem;
+        font-size: 0.9rem;
         flex-wrap: wrap;
         justify-content: center;
       }
       .btn-glass {
         width: 100%;
         max-width: 100%;
-        padding: 12px 14px;
+        min-height: 46px;
+        padding: 11px 14px;
         font-size: 0.88rem;
       }
-      .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
-      .cta-group { flex-direction: column; align-items: stretch; }
+      .utility-strip { gap: 6px; margin-bottom: 10px; }
+      .util-chip { font-size: 0.72rem; padding: 6px 9px; }
+      .release-bar { font-size: 0.79rem; padding: 9px 12px; }
+
+      .spotlight-media { min-height: 195px; padding: 16px; }
+      .spot-title { font-size: 1.15rem; }
+      .tele-cell { padding: 12px 13px; }
+      .tele-val { font-size: 1.18rem; }
+
+      .updates-sec { padding: 12px 0 22px; }
+      .sec-bar { gap: 10px; margin-bottom: 12px; }
+      .filter-row { width: 100%; }
+      .filter-pill { padding: 8px 13px; font-size: 0.79rem; min-height: 36px; }
+      .refresh-btn { margin-left: auto; width: 36px; height: 36px; }
+      .swipe-hint { display: inline-flex; align-items: center; }
+
+      /* Mobile-first smooth horizontal snap carousel for posters */
+      .poster-grid {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scroll-snap-type: x mandatory;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        gap: 11px;
+        margin: 0 -15px;
+        padding: 2px 15px 6px;
+      }
+      .poster-grid::-webkit-scrollbar { display: none; }
+      .poster-card {
+        flex: 0 0 146px;
+        width: 146px;
+        scroll-snap-align: start;
+      }
+
+      .feed-strip { margin-top: 12px; padding: 10px 13px; }
+      .feed-row:nth-child(n+5) { display: none; }
+      .feed-row:nth-child(4) { border-bottom: none; }
+
+      .spec-col { padding: 16px 16px; }
       .hide-sm { display: none; }
+
+      /* Native mobile bottom-sheet modal */
+      .modal-backdrop { align-items: flex-end; padding: 0; }
+      .modal-box {
+        max-width: 100%;
+        border-radius: 24px 24px 0 0;
+        padding: 22px 18px max(24px, env(safe-area-inset-bottom));
+        transform: translateY(28px);
+      }
+      .modal-backdrop.open .modal-box { transform: translateY(0); }
+      .toast {
+        left: 14px;
+        right: 14px;
+        bottom: max(16px, env(safe-area-inset-bottom));
+        text-align: center;
+      }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
@@ -1025,6 +1092,7 @@
             <div class="sec-sub">
               <span class="pulse-dot"></span>
               <span id="feedSyncLabel">Synced live from archive channels</span>
+              <span class="swipe-hint">&bull; Swipe &rarr;</span>
             </div>
           </div>
           <div class="filter-row">
@@ -1087,13 +1155,15 @@
   <script>
     (function () {
       const root = document.documentElement;
-      const savedTheme = localStorage.getItem('auroraflix_home_theme') || 'dark';
+      const metaTheme = document.getElementById('metaThemeColor');
+      const savedTheme = localStorage.getItem('auroraflix_home_theme_v2') || 'light';
       root.setAttribute('data-theme', savedTheme);
 
       const themeBtn = document.getElementById('themeToggleBtn');
       const themeIcon = document.getElementById('themeIcon');
       function updateThemeIcon() {
         const isLight = root.getAttribute('data-theme') === 'light';
+        if (metaTheme) metaTheme.setAttribute('content', isLight ? '#f5f2eb' : '#050507');
         if (!themeIcon) return;
         themeIcon.innerHTML = isLight
           ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
@@ -1104,7 +1174,7 @@
         themeBtn.addEventListener('click', () => {
           const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
           root.setAttribute('data-theme', next);
-          localStorage.setItem('auroraflix_home_theme', next);
+          localStorage.setItem('auroraflix_home_theme_v2', next);
           updateThemeIcon();
         });
       }
