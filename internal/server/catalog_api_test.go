@@ -516,13 +516,20 @@ func TestAppCatalogEndpointsAndAuth(t *testing.T) {
 		t.Fatalf("expected 200 /api/app/home for viewer user, got %d", vHomeResp.StatusCode)
 	}
 
-	// Viewer token MUST NOT unlock admin panel even if stuffed into admin cookie or Bearer
-	adminReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/admin/api/overview", nil)
+	// Viewer token MUST NOT unlock admin panel and legacy /admin returns 404.
+	legacyReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/admin/api/overview", nil)
+	legacyResp, _ := ts.Client().Do(legacyReq)
+	_ = legacyResp.Body.Close()
+	if legacyResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on moved /admin/api/overview, got %d", legacyResp.StatusCode)
+	}
+
+	adminReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/ops/api/overview", nil)
 	adminReq.AddCookie(&http.Cookie{Name: adminCookieName, Value: regData.Token})
 	adminResp, _ := ts.Client().Do(adminReq)
 	_ = adminResp.Body.Close()
 	if adminResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("security failure: app token allowed on /admin/api/overview (%d)", adminResp.StatusCode)
+		t.Fatalf("security failure: app token allowed on /ops/api/overview (%d)", adminResp.StatusCode)
 	}
 
 	// Login works for newly registered viewer account
@@ -637,7 +644,7 @@ func TestAppCatalogEndpointsAndAuth(t *testing.T) {
 	}
 
 	adminSessTok, _ := signer.SignAdminSession("admin:admin", time.Hour)
-	addSrcReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/admin/api/catalog/sources", strings.NewReader(`{"channel":"-100550258"}`))
+	addSrcReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/ops/api/catalog/sources", strings.NewReader(`{"channel":"-100550258"}`))
 	addSrcReq.AddCookie(&http.Cookie{Name: adminCookieName, Value: adminSessTok})
 	addSrcResp, _ := ts.Client().Do(addSrcReq)
 	_ = addSrcResp.Body.Close()
@@ -645,7 +652,7 @@ func TestAppCatalogEndpointsAndAuth(t *testing.T) {
 		t.Fatalf("expected 200 adding archive source, got %d", addSrcResp.StatusCode)
 	}
 
-	listSrcReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/admin/api/catalog/sources", nil)
+	listSrcReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/ops/api/catalog/sources", nil)
 	listSrcReq.AddCookie(&http.Cookie{Name: adminCookieName, Value: adminSessTok})
 	listSrcResp, _ := ts.Client().Do(listSrcReq)
 	var srcBody struct {

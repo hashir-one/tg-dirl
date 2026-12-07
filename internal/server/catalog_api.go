@@ -174,10 +174,20 @@ type catalogSeasonDTO struct {
 }
 
 func (s *Server) handleAppInfo(w http.ResponseWriter, _ *http.Request) {
+	rel, available, _ := s.inspectAPKAvailability()
+	var apkDownloadURL string
+	if available {
+		apkDownloadURL = strings.TrimRight(s.cfg.GetBaseURL(), "/") + "/download/auroraflix.apk"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"brand_name":     s.cfg.GetBrandName(),
-		"signup_enabled": s.cfg.IsAppSignupEnabled() && s.appDB != nil,
+		"ok":               true,
+		"brand_name":       s.cfg.GetBrandName(),
+		"signup_enabled":   s.cfg.IsAppSignupEnabled() && s.appDB != nil,
+		"app_version":      rel.Version,
+		"apk_download_url": apkDownloadURL,
+		"apk_size":         rel.Size,
+		"apk_sha256":       rel.SHA256,
+		"release_notes":    rel.ReleaseNotes,
 	})
 }
 

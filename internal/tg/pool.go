@@ -48,6 +48,7 @@ type Worker struct {
 	cooldownUntil atomic.Int64
 	floodUntil    atomic.Int64
 	healthy       atomic.Bool
+	username      atomic.Value // string
 }
 
 // IsHealthy reports whether the worker is connected and not currently in FLOOD_WAIT cooldown.
@@ -392,6 +393,23 @@ func (p *Pool) HealthyBotCount() int {
 	return count
 }
 
+// PrimaryUsername returns the Telegram @username (without '@') of the primary bot when authenticated.
+func (p *Pool) PrimaryUsername() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.RLock()
+	primary := p.primary
+	p.mu.RUnlock()
+	if primary == nil {
+		return ""
+	}
+	if v, ok := primary.username.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
 // LogInputChannel returns the primary bot's InputChannel for LOG_CHANNEL.
 func (p *Pool) LogInputChannel() (*tg.InputChannel, error) {
 	if p.primary == nil {
@@ -651,6 +669,9 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 					return err
 				}
 				w.SetLogChannel(ch)
+				if u := strings.TrimSpace(self.Username); u != "" {
+					w.username.Store(u)
+				}
 				w.healthy.Store(true)
 				p.log.Info("Primary bot connected",
 					zap.Int64("bot_id", self.ID),
@@ -735,6 +756,9 @@ func (p *Pool) startBotWorker(ctx context.Context, id, token string) (*Worker, e
 					return err
 				}
 				w.SetLogChannel(ch)
+				if u := strings.TrimSpace(self.Username); u != "" {
+					w.username.Store(u)
+				}
 				w.healthy.Store(true)
 				p.log.Info("Worker bot connected",
 					zap.String("worker", id),

@@ -10,12 +10,196 @@ import (
 //go:embed watch.html
 var watchTemplateHTML string
 
+//go:embed home.html
+var homeTemplateHTML string
+
 //go:embed admin.html
 var adminHTML []byte
 
 // AdminHTML returns the embedded Admin Dashboard single-page application bytes.
 func AdminHTML() ([]byte, error) {
-	return adminHTML, nil
+	return AdminHTMLWithBase("/ops", "tg-dirl"), nil
+}
+
+// AdminHTMLWithBase returns admin.html with dynamic ADMIN_BASE and brand injected.
+func AdminHTMLWithBase(adminPath, brandName string) []byte {
+	jsBase, _ := json.Marshal(adminPath)
+	safeBrand := html.EscapeString(brandName)
+	if strings.TrimSpace(safeBrand) == "" {
+		safeBrand = "tg-dirl"
+	}
+	replacer := strings.NewReplacer(
+		"__JS_ADMIN_BASE__", string(jsBase),
+		"__ADMIN_BRAND__", safeBrand,
+	)
+	return []byte(replacer.Replace(string(adminHTML)))
+}
+
+// HomeViewData holds sanitized values rendered into GET / on AuroraFlix.
+type HomeViewData struct {
+	BrandName       string
+	StatusText      string
+	IsOnline        bool
+	MaintenanceMode bool
+	ServerOrigin    string
+	BotUsername     string
+	TelegramBotURL  string
+	AppVersion      string
+	APKDownloadURL  string
+	APKSizeText     string
+	APKSHA256       string
+	ReleaseNotes    string
+	MoviesCount     string
+	SeriesCount     string
+	IndexedFiles    string
+	HealthyBots     int
+	ClusterNodes    int
+	Year            string
+}
+
+// RenderHomeHTML renders the Obsidian & Glossy Gold AuroraFlix showcase & APK download site.
+func RenderHomeHTML(d HomeViewData) string {
+	displayBrand := strings.TrimSpace(d.BrandName)
+	if displayBrand == "" || strings.EqualFold(displayBrand, "tg-dirl") {
+		displayBrand = "AuroraFlix"
+	}
+	safeBrand := html.EscapeString(displayBrand)
+	safeStatus := html.EscapeString(d.StatusText)
+	if safeStatus == "" {
+		safeStatus = "Online & Ready"
+	}
+	dotClass := ""
+	if d.MaintenanceMode || !d.IsOnline {
+		dotClass = "warn"
+	}
+	safeVer := html.EscapeString(d.AppVersion)
+	if safeVer == "" {
+		safeVer = "1.0.0"
+	}
+	safeOrigin := html.EscapeString(d.ServerOrigin)
+	year := html.EscapeString(d.Year)
+	if year == "" {
+		year = "2026"
+	}
+	movies := html.EscapeString(d.MoviesCount)
+	if movies == "" {
+		movies = "0"
+	}
+	series := html.EscapeString(d.SeriesCount)
+	if series == "" {
+		series = "0"
+	}
+	files := html.EscapeString(d.IndexedFiles)
+	if files == "" {
+		files = "0"
+	}
+	bots := d.HealthyBots
+	if bots < 0 {
+		bots = 0
+	}
+	nodes := d.ClusterNodes
+	if nodes < 1 {
+		nodes = 1
+	}
+
+	dlIcon := `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`
+	tgIcon := `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.94 3.46a1.1 1.1 0 0 0-1.15-.16L2.46 10.67a1.08 1.08 0 0 0 .06 2.02l4.7 1.56 1.8 5.75a1.05 1.05 0 0 0 1.76.43l2.63-2.6 4.74 3.5a1.1 1.1 0 0 0 1.73-.66l2.6-16.1a1.1 1.1 0 0 0-.54-1.11zM9.2 13.73l8.67-5.58-6.98 6.64-.31 3.1-1.38-4.16z"/></svg>`
+
+	headerDLBtn := `<a class="btn btn-gold btn-sm btn-disabled" href="#install">APK Pending</a>`
+	heroDLBtn := `<span class="btn btn-gold btn-disabled">` + dlIcon + `<span>APK Upload Pending</span></span>`
+	if strings.TrimSpace(d.APKDownloadURL) != "" {
+		safeDL := html.EscapeString(d.APKDownloadURL)
+		headerDLBtn = `<a class="btn btn-gold btn-sm" href="` + safeDL + `">` + dlIcon + `<span>Download APK</span></a>`
+		sizeSuffix := ""
+		if strings.TrimSpace(d.APKSizeText) != "" {
+			sizeSuffix = " &bull; " + html.EscapeString(d.APKSizeText)
+		}
+		heroDLBtn = `<a class="btn btn-gold" href="` + safeDL + `">` + dlIcon + `<span>Download AuroraFlix APK (v` + safeVer + sizeSuffix + `)</span></a>`
+	}
+
+	heroTGBtn := `<a class="btn" href="#install">` + tgIcon + `<span>Send /app in Telegram</span></a>`
+	if strings.TrimSpace(d.TelegramBotURL) != "" {
+		safeTG := html.EscapeString(d.TelegramBotURL)
+		label := "Get APK via Telegram"
+		if strings.TrimSpace(d.BotUsername) != "" {
+			label = "Get via @" + html.EscapeString(d.BotUsername)
+		}
+		heroTGBtn = `<a class="btn" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
+	}
+
+	apkSizeChip := ""
+	if strings.TrimSpace(d.APKSizeText) != "" {
+		apkSizeChip = `<span class="chip">Size: ` + html.EscapeString(d.APKSizeText) + `</span>`
+	}
+	apkSHAChip := ""
+	if sha := strings.TrimSpace(d.APKSHA256); sha != "" {
+		shortSHA := sha
+		if len(shortSHA) > 12 {
+			shortSHA = shortSHA[:12] + "..."
+		}
+		apkSHAChip = `<button type="button" class="chip chip-btn" id="copyShaBtn" title="Copy full SHA-256 checksum">SHA-256: ` + html.EscapeString(shortSHA) + `</button>`
+	}
+
+	releaseNotesHTML := ""
+	if notes := strings.TrimSpace(d.ReleaseNotes); notes != "" {
+		releaseNotesHTML = `<div class="release-note"><strong>What's new in v` + safeVer + `:</strong> ` + html.EscapeString(notes) + `</div>`
+	}
+
+	clusterBadge := "Live Cluster"
+	if bots > 0 {
+		clusterBadge = html.EscapeString(strings.ReplaceAll(strings.TrimSpace(
+			strings.Join([]string{strconvItoa(bots), "Bots Live"}, " ")), "  ", " "))
+	}
+
+	jsOrigin, _ := json.Marshal(d.ServerOrigin)
+	jsSHA, _ := json.Marshal(strings.TrimSpace(d.APKSHA256))
+
+	replacer := strings.NewReplacer(
+		"__TITLE_BRAND__", safeBrand,
+		"__BRAND__", safeBrand,
+		"__STATUS_DOT_CLASS__", dotClass,
+		"__STATUS_TEXT__", safeStatus,
+		"__HEADER_DL_BTN__", headerDLBtn,
+		"__HERO_DL_BTN__", heroDLBtn,
+		"__HERO_TG_BTN__", heroTGBtn,
+		"__APP_VERSION__", safeVer,
+		"__APK_SIZE_CHIP__", apkSizeChip,
+		"__APK_SHA_CHIP__", apkSHAChip,
+		"__SERVER_ORIGIN__", safeOrigin,
+		"__RELEASE_NOTES_HTML__", releaseNotesHTML,
+		"__CLUSTER_BADGE__", clusterBadge,
+		"__STAT_MOVIES__", movies,
+		"__STAT_SERIES__", series,
+		"__STAT_FILES__", files,
+		"__STAT_BOTS__", strconvItoa(bots),
+		"__STAT_NODES__", strconvItoa(nodes),
+		"__YEAR__", year,
+		"__JS_SERVER_ORIGIN__", string(jsOrigin),
+		"__JS_APK_SHA256__", string(jsSHA),
+	)
+	return replacer.Replace(homeTemplateHTML)
+}
+
+func strconvItoa(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	var buf [20]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
 }
 
 // WatchViewData holds sanitized values rendered into /watch/{token}.

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Admin Panel — tg-dirl</title>
+  <title>Admin Panel — __ADMIN_BRAND__</title>
   <style>
     :root {
       --bg: #090d16;
@@ -264,8 +264,8 @@
   <!-- LOGIN -->
   <section id="loginView" class="login-wrap">
     <div class="login-card">
-      <h1>tg-dirl Admin</h1>
-      <p>Sign in with your configured admin credentials or run <code>/admin</code> in Telegram as an owner.</p>
+      <h1>__ADMIN_BRAND__ Admin</h1>
+      <p>Sign in with your admin credentials, run <code>/admin</code> in Telegram, or run <code>aurora-admin</code> on the VPS.</p>
       <form id="loginForm">
         <div class="field">
           <label for="loginUser">Username</label>
@@ -572,8 +572,20 @@
           </div>
 
           <div class="card" style="margin-bottom:14px;">
-            <div class="card-title"><span>Admin Login Credentials</span></div>
+            <div class="card-title"><span>Admin Route, Stealth Security &amp; Credentials</span></div>
             <div class="form-grid">
+              <div class="field">
+                <label for="sAdminPath">Secret Admin URL Path (ADMIN_PATH)</label>
+                <input id="sAdminPath" class="input mono" type="text" maxlength="64" placeholder="/ops">
+                <div class="hint">Moves panel away from /admin (returns 404 on /admin). Browser redirects automatically after saving.</div>
+              </div>
+              <div class="field" style="display:flex;flex-direction:column;justify-content:flex-end;">
+                <label class="toggle-row">
+                  <span>Stealth Mode (404 unless opened via dynamic /sso link)</span>
+                  <input id="sAdminStealth" type="checkbox">
+                </label>
+                <div class="hint" style="margin-top:6px;">When enabled, direct visits without an active SSO cookie return 404. Use /admin in Telegram or aurora-admin on VPS.</div>
+              </div>
               <div class="field">
                 <label for="sAdminUser">Admin Username</label>
                 <input id="sAdminUser" class="input" type="text" maxlength="64">
@@ -583,6 +595,36 @@
                 <input id="sAdminPass" class="input" type="password" placeholder="Min 6 characters">
               </div>
             </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-title">
+              <span>AuroraFlix Android App Distribution (Website + Telegram /app)</span>
+              <span id="appApkStatusBadge" class="badge">Not Uploaded</span>
+            </div>
+            <div class="form-grid" style="margin-bottom:12px;">
+              <div class="field">
+                <label for="sAppVersion">App Version Label</label>
+                <input id="sAppVersion" class="input mono" type="text" maxlength="32" placeholder="1.0.0">
+              </div>
+              <div class="field">
+                <label for="sAppApkMsgId">Telegram LOG_CHANNEL APK Msg ID</label>
+                <input id="sAppApkMsgId" class="input mono" type="number" min="0" placeholder="0 (auto-filled by /setapp or Upload)">
+              </div>
+              <div class="field">
+                <label for="sAppApkUrl">External Fallback APK URL (optional CDN / GitHub Release)</label>
+                <input id="sAppApkUrl" class="input mono" type="url" placeholder="https://...">
+              </div>
+              <div class="field">
+                <label for="sAppReleaseNotes">Release Notes (shown on Website &amp; Telegram /app)</label>
+                <input id="sAppReleaseNotes" class="input" type="text" maxlength="1000" placeholder="e.g. Glossy Gold UI, Jellyfin FFmpeg decoders">
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding-top:10px;border-top:1px solid var(--border);">
+              <input id="sAppApkFile" class="input" type="file" accept=".apk,application/vnd.android.package-archive" style="flex:1;min-width:220px;">
+              <button type="button" class="btn btn-primary" id="uploadApkBtn">Upload APK to Server &amp; Telegram</button>
+            </div>
+            <div id="appApkMetaHint" class="hint" style="margin-top:8px;">Users can download via https://your-domain/download/auroraflix.apk or /app inside Telegram.</div>
           </div>
         </form>
 
@@ -740,6 +782,7 @@
 
   <script>
     (function () {
+      const ADMIN_BASE = __JS_ADMIN_BASE__;
       const root = document.documentElement;
       const savedTheme = localStorage.getItem('tgdirl_admin_theme') || 'dark';
       root.setAttribute('data-theme', savedTheme);
@@ -808,7 +851,7 @@
         const errEl = document.getElementById('loginErr');
         errEl.textContent = '';
         try {
-          await api('/admin/api/login', {
+          await api(`${ADMIN_BASE}/api/login`, {
             method: 'POST',
             body: JSON.stringify({
               username: document.getElementById('loginUser').value,
@@ -822,7 +865,7 @@
       });
 
       document.getElementById('logoutBtn').addEventListener('click', async () => {
-        await fetch('/admin/api/logout', { method: 'POST', credentials: 'same-origin' });
+        await fetch(`${ADMIN_BASE}/api/logout`, { method: 'POST', credentials: 'same-origin' });
         showLogin();
       });
 
@@ -891,7 +934,7 @@
 
       async function loadOverview() {
         try {
-          const d = await api('/admin/api/overview');
+          const d = await api(`${ADMIN_BASE}/api/overview`);
           document.getElementById('hdrBrand').textContent = d.brand_name || 'tg-dirl';
           const readyBadge = document.getElementById('hdrReadyBadge');
           readyBadge.textContent = d.ready ? 'Ready' : 'Starting';
@@ -975,7 +1018,7 @@
               const cBtn = el('button', 'Clear Cooldown', 'btn btn-sm');
               cBtn.type = 'button';
               cBtn.addEventListener('click', async () => {
-                await api(`/admin/api/workers/${encodeURIComponent(w.id)}/clear-cooldown`, { method: 'POST' });
+                await api(`${ADMIN_BASE}/api/workers/${encodeURIComponent(w.id)}/clear-cooldown`, { method: 'POST' });
                 showToast(`Cooldown cleared for ${w.id}`);
                 loadOverview();
               });
@@ -1018,7 +1061,7 @@
           tr.appendChild(el('td', n.last_checked ? new Date(n.last_checked).toLocaleTimeString() : '-'));
           const admTd = document.createElement('td');
           const ssoLink = el('a', 'Open Admin', 'btn btn-sm');
-          ssoLink.href = `/admin/api/remote-workers/sso?url=${encodeURIComponent(n.url)}`;
+          ssoLink.href = `${ADMIN_BASE}/api/remote-workers/sso?url=${encodeURIComponent(n.url)}`;
           ssoLink.target = '_blank';
           admTd.appendChild(ssoLink);
           tr.appendChild(admTd);
@@ -1073,7 +1116,7 @@
 
       async function loadSettings() {
         try {
-          const d = await api('/admin/api/settings');
+          const d = await api(`${ADMIN_BASE}/api/settings`);
           const rt = d.runtime;
           document.getElementById('sPrefetch').value = rt.stream_prefetch_chunks;
           document.getElementById('sMaxStreams').value = rt.max_concurrent_streams;
@@ -1103,6 +1146,26 @@
           document.getElementById('sDupPolicy').value = rt.duplicate_edition_policy || 'keep_best';
           document.getElementById('sAppSignup').checked = !!rt.enable_app_signup;
           document.getElementById('sAutoDeleteDups').checked = !!rt.auto_delete_duplicates;
+          document.getElementById('sAdminPath').value = rt.admin_path || ADMIN_BASE;
+          document.getElementById('sAdminStealth').checked = !!rt.admin_stealth;
+          document.getElementById('sAppVersion').value = rt.app_version || '1.0.0';
+          document.getElementById('sAppApkMsgId').value = rt.app_apk_msg_id || 0;
+          document.getElementById('sAppApkUrl').value = rt.app_apk_url || '';
+          document.getElementById('sAppReleaseNotes').value = rt.app_release_notes || '';
+          const apkBadge = document.getElementById('appApkStatusBadge');
+          const apkHint = document.getElementById('appApkMetaHint');
+          if (rt.app_apk_size > 0 || rt.app_apk_msg_id > 0 || rt.app_apk_url) {
+            apkBadge.textContent = `v${rt.app_version || '1.0.0'} Ready`;
+            apkBadge.className = 'badge badge-ok';
+            const parts = [];
+            if (rt.app_apk_size > 0) parts.push(`Size: ${fmtBytes(rt.app_apk_size)}`);
+            if (rt.app_apk_msg_id > 0) parts.push(`LOG Msg: #${rt.app_apk_msg_id}`);
+            if (rt.app_apk_sha256) parts.push(`SHA-256: ${rt.app_apk_sha256.slice(0, 12)}...`);
+            apkHint.textContent = parts.join(' • ') || apkHint.textContent;
+          } else {
+            apkBadge.textContent = 'Not Uploaded';
+            apkBadge.className = 'badge badge-warn';
+          }
           document.getElementById('sAdminUser').value = d.boot.admin_user || 'admin';
           document.getElementById('sAdminPass').value = '';
           document.getElementById('envExportText').value = d.env_export || '';
@@ -1124,6 +1187,7 @@
             ['SESSION_DIR', b.session_dir || '(in-memory / ephemeral)'],
             ['DATA_DIR', b.data_dir],
             ['SECRET_KEY Mode', `${b.secret_mode} (${b.secret_fingerprint})`],
+            ['Admin Path / Stealth', `${b.admin_path || ADMIN_BASE} (stealth: ${b.admin_stealth ? 'ON' : 'OFF'})`],
             ['Admin Auth Source', `${b.admin_user} (${b.admin_password_source})`],
           ].forEach(([k, v]) => {
             const tr = document.createElement('tr');
@@ -1167,13 +1231,23 @@
           duplicate_edition_policy: document.getElementById('sDupPolicy').value,
           enable_app_signup: document.getElementById('sAppSignup').checked,
           auto_delete_duplicates: document.getElementById('sAutoDeleteDups').checked,
+          admin_path: document.getElementById('sAdminPath').value.trim(),
+          admin_stealth: document.getElementById('sAdminStealth').checked,
+          app_version: document.getElementById('sAppVersion').value.trim(),
+          app_apk_msg_id: Number(document.getElementById('sAppApkMsgId').value) || 0,
+          app_apk_url: document.getElementById('sAppApkUrl').value.trim(),
+          app_release_notes: document.getElementById('sAppReleaseNotes').value.trim(),
           admin_user: document.getElementById('sAdminUser').value.trim(),
         };
         const newPw = document.getElementById('sAdminPass').value;
         if (newPw.trim()) patch.new_admin_password = newPw;
         try {
-          await api('/admin/api/settings', { method: 'PUT', body: JSON.stringify(patch) });
+          const saved = await api(`${ADMIN_BASE}/api/settings`, { method: 'PUT', body: JSON.stringify(patch) });
           showToast('Settings applied live & saved!');
+          if (saved.runtime && saved.runtime.admin_path && saved.runtime.admin_path !== ADMIN_BASE) {
+            window.location.href = saved.runtime.admin_path;
+            return;
+          }
           loadSettings();
           loadOverview();
         } catch (err) {
@@ -1181,11 +1255,47 @@
         }
       });
 
+      document.getElementById('uploadApkBtn').addEventListener('click', async () => {
+        const fileInput = document.getElementById('sAppApkFile');
+        if (!fileInput.files || !fileInput.files.length) {
+          showToast('Select an .apk file first');
+          return;
+        }
+        const fd = new FormData();
+        fd.append('apk', fileInput.files[0]);
+        fd.append('version', document.getElementById('sAppVersion').value.trim() || '1.0.0');
+        fd.append('release_notes', document.getElementById('sAppReleaseNotes').value.trim());
+        const btn = document.getElementById('uploadApkBtn');
+        btn.disabled = true;
+        btn.textContent = 'Uploading...';
+        try {
+          const res = await fetch(`${ADMIN_BASE}/api/app-release`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            body: fd,
+          });
+          if (res.status === 401) {
+            showLogin();
+            throw new Error('Unauthorized');
+          }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          fileInput.value = '';
+          showToast(`APK v${data.release?.version || ''} published!`);
+          loadSettings();
+        } catch (err) {
+          showToast('Upload failed: ' + err.message);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Upload APK to Server & Telegram';
+        }
+      });
+
       document.getElementById('quickMaintBtn').addEventListener('click', async () => {
         try {
-          const d = await api('/admin/api/settings');
+          const d = await api(`${ADMIN_BASE}/api/settings`);
           const next = !d.runtime.maintenance_mode;
-          await api('/admin/api/settings', { method: 'PUT', body: JSON.stringify({ maintenance_mode: next }) });
+          await api(`${ADMIN_BASE}/api/settings`, { method: 'PUT', body: JSON.stringify({ maintenance_mode: next }) });
           showToast(next ? 'Maintenance mode ENABLED' : 'Maintenance mode DISABLED');
           loadOverview();
           loadSettings();
@@ -1196,7 +1306,7 @@
 
       document.getElementById('resetEnvBtn').addEventListener('click', async () => {
         try {
-          await api('/admin/api/settings/reset', { method: 'POST' });
+          await api(`${ADMIN_BASE}/api/settings/reset`, { method: 'POST' });
           showToast('Reset to startup env defaults');
           loadSettings();
           loadOverview();
@@ -1219,7 +1329,7 @@
       document.getElementById('pingWorkersBtn').addEventListener('click', async () => {
         try {
           showToast('Pinging Telegram DCs...');
-          const res = await api('/admin/api/workers/ping', { method: 'POST' });
+          const res = await api(`${ADMIN_BASE}/api/workers/ping`, { method: 'POST' });
           lastPingMap = {};
           (res.results || []).forEach((r) => { lastPingMap[r.id] = r; });
           loadOverview();
@@ -1231,7 +1341,7 @@
       document.getElementById('probeRemoteBtn').addEventListener('click', async () => {
         try {
           showToast('Probing remote worker /healthz...');
-          const res = await api('/admin/api/remote-workers/probe', { method: 'POST' });
+          const res = await api(`${ADMIN_BASE}/api/remote-workers/probe`, { method: 'POST' });
           renderRemoteWorkers(res.remote_workers || []);
           showToast('Remote worker probe complete');
         } catch (err) {
@@ -1242,7 +1352,7 @@
       document.getElementById('pingKeepAliveBtn').addEventListener('click', async () => {
         try {
           showToast('Running keep-alive sweep...');
-          const res = await api('/admin/api/keepalive/ping', { method: 'POST' });
+          const res = await api(`${ADMIN_BASE}/api/keepalive/ping`, { method: 'POST' });
           renderKeepAlive(res.keepalive || null);
           showToast('Keep-alive sweep complete');
         } catch (err) {
@@ -1252,7 +1362,7 @@
 
       async function loadFiles() {
         try {
-          const d = await api('/admin/api/files');
+          const d = await api(`${ADMIN_BASE}/api/files`);
           const tbody = document.getElementById('filesTable');
           tbody.innerHTML = '';
           const files = d.files || [];
@@ -1285,7 +1395,7 @@
             delBtn.type = 'button';
             delBtn.style.marginLeft = '4px';
             delBtn.addEventListener('click', async () => {
-              await api(`/admin/api/files/${f.msg_id}`, { method: 'DELETE' });
+              await api(`${ADMIN_BASE}/api/files/${f.msg_id}`, { method: 'DELETE' });
               loadFiles();
             });
             linkTd.append(wLink, dLink, delBtn);
@@ -1299,7 +1409,7 @@
       async function loadLogs() {
         try {
           const lvl = document.getElementById('logLevelFilter').value;
-          const d = await api(`/admin/api/logs?level=${encodeURIComponent(lvl)}`);
+          const d = await api(`${ADMIN_BASE}/api/logs?level=${encodeURIComponent(lvl)}`);
           const box = document.getElementById('logBox');
           box.innerHTML = '';
           (d.entries || []).forEach((e) => {
@@ -1335,9 +1445,9 @@
             enable_app_signup: document.getElementById('sAppSignup').checked,
             auto_delete_duplicates: document.getElementById('sAutoDeleteDups').checked,
           };
-          await api('/admin/api/settings', { method: 'PUT', body: JSON.stringify(patch) });
+          await api(`${ADMIN_BASE}/api/settings`, { method: 'PUT', body: JSON.stringify(patch) });
           showToast('Saved TMDB key! Scanning LOG_CHANNEL...');
-          const res = await api('/admin/api/catalog/sync?full=1', { method: 'POST' });
+          const res = await api(`${ADMIN_BASE}/api/catalog/sync?full=1`, { method: 'POST' });
           const sum = res.summary || {};
           showToast(`Catalog synced: ${sum.indexed || 0} indexed, ${sum.duplicates || 0} deduped`);
         } catch (err) {
@@ -1347,7 +1457,7 @@
 
       async function loadAppUsers() {
         try {
-          const d = await api('/admin/api/app-users');
+          const d = await api(`${ADMIN_BASE}/api/app-users`);
           const tbody = document.getElementById('appUsersTable');
           tbody.innerHTML = '';
           const users = d.users || [];
@@ -1373,7 +1483,7 @@
             const btn = el('button', u.disabled ? 'Enable' : 'Disable', 'btn btn-sm ' + (u.disabled ? 'btn-primary' : 'btn-danger'));
             btn.type = 'button';
             btn.addEventListener('click', async () => {
-              await api(`/admin/api/app-users/${encodeURIComponent(u.username)}/toggle`, {
+              await api(`${ADMIN_BASE}/api/app-users/${encodeURIComponent(u.username)}/toggle`, {
                 method: 'POST',
                 body: JSON.stringify({ disabled: !u.disabled }),
               });
@@ -1389,7 +1499,7 @@
 
       async function loadCatalogSources() {
         try {
-          const d = await api('/admin/api/catalog/sources');
+          const d = await api(`${ADMIN_BASE}/api/catalog/sources`);
           const pending = Number(d.tmdb_pending || 0);
           const badge = document.getElementById('tmdbPendingBadge');
           badge.textContent = `TMDB Queue: ${pending.toLocaleString()}`;
@@ -1431,7 +1541,7 @@
             scanBtn.type = 'button';
             scanBtn.disabled = src.status === 'scanning';
             scanBtn.addEventListener('click', async () => {
-              await api(`/admin/api/catalog/sources/${src.source_id}/sync`, { method: 'POST' });
+              await api(`${ADMIN_BASE}/api/catalog/sources/${src.source_id}/sync`, { method: 'POST' });
               showToast('Started/resumed channel scan');
               loadCatalogSources();
             });
@@ -1440,7 +1550,7 @@
             pauseBtn.style.marginLeft = '4px';
             pauseBtn.disabled = src.status !== 'scanning';
             pauseBtn.addEventListener('click', async () => {
-              await api(`/admin/api/catalog/sources/${src.source_id}/pause`, { method: 'POST' });
+              await api(`${ADMIN_BASE}/api/catalog/sources/${src.source_id}/pause`, { method: 'POST' });
               showToast('Paused channel scan cleanly');
               loadCatalogSources();
             });
@@ -1449,7 +1559,7 @@
             rmBtn.style.marginLeft = '4px';
             rmBtn.addEventListener('click', async () => {
               if (!confirm(`Remove archive channel "${titleTxt}" and its indexed catalog entries?`)) return;
-              await api(`/admin/api/catalog/sources/${src.source_id}`, { method: 'DELETE' });
+              await api(`${ADMIN_BASE}/api/catalog/sources/${src.source_id}`, { method: 'DELETE' });
               showToast('Removed archive channel');
               loadCatalogSources();
             });
@@ -1469,7 +1579,7 @@
         }
         try {
           showToast('Resolving private channel with Telegram bots...');
-          await api('/admin/api/catalog/sources', { method: 'POST', body: JSON.stringify({ channel: chRef }) });
+          await api(`${ADMIN_BASE}/api/catalog/sources`, { method: 'POST', body: JSON.stringify({ channel: chRef }) });
           inp.value = '';
           showToast('Archive channel added & Stage-1 scan started!');
           loadCatalogSources();
@@ -1479,7 +1589,7 @@
       });
 
       // Probe active session on load.
-      api('/admin/api/overview').then(() => showApp()).catch(() => showLogin());
+      api(`${ADMIN_BASE}/api/overview`).then(() => showApp()).catch(() => showLogin());
     })();
   </script>
 </body>

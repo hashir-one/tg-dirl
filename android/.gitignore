@@ -9,3 +9,6 @@ build/
 app/build/
 *.apk
 *.aab
+*.jks
+*.keystore
+keystore.properties

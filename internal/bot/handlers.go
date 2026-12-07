@@ -18,6 +18,7 @@ import (
 	"github.com/gotd/td/tgerr"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
 	"tg-dirl/internal/catalog"
@@ -74,6 +75,7 @@ type Handler struct {
 	limiters     *lru.Cache[int64, *rate.Limiter]
 	lastRateLim  int
 	broadcasting atomic.Bool
+	apkPublishSF singleflight.Group
 }
 
 // AttachDB enables persistent user directory, bans, and broadcast support on Handler.
@@ -117,6 +119,7 @@ func NewHandler(
 	}
 
 	dispatcher.OnNewMessage(h.onNewMessage)
+	dispatcher.OnBotCallbackQuery(h.onBotCallbackQuery)
 	return h
 }
 
@@ -159,7 +162,14 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 		cmd := parseCommand(text)
 		switch cmd {
 		case "/start", "/help":
+			if cmd == "/start" {
+				if fields := strings.Fields(text); len(fields) >= 2 && strings.EqualFold(fields[1], "app") {
+					return h.handleAppCommand(ctx, senderID, e, u)
+				}
+			}
 			return h.handleStart(ctx, senderID, e, u)
+		case "/app", "/download":
+			return h.handleAppCommand(ctx, senderID, e, u)
 		case "/ping":
 			return h.handlePing(ctx, e, u)
 		case "/stats":
@@ -168,6 +178,8 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 			return h.handleFileStats(ctx, senderID, e, u)
 		case "/admin":
 			return h.handleAdminCommand(ctx, senderID, e, u)
+		case "/setapp":
+			return h.handleSetAppCommand(ctx, senderID, text, msg, e, u)
 		case "/ban":
 			return h.handleBanCommand(ctx, senderID, text, true, e, u)
 		case "/unban":
@@ -299,6 +311,7 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 		styling.Blockquote(quote.String(), false),
 		styling.Plain("\n\n"),
 		styling.Bold("Commands"),
+		styling.Plain("\n• "), styling.BotCommand("/app"), styling.Plain(" — Download AuroraFlix Android app (APK)"),
 		styling.Plain("\n• "), styling.BotCommand("/ping"), styling.Plain(" — Latency & worker health"),
 		styling.Plain("\n• "), styling.BotCommand("/filestats"), styling.Plain(" — File & transfer summary"),
 		styling.Plain("\n• "), styling.BotCommand("/link"), styling.Plain(" — Reply to media ("), styling.Code("/link 5"), styling.Plain(" up to 25)"),
@@ -311,6 +324,7 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 			styling.Plain("\n"),
 			styling.BotCommand("/stats"), styling.Plain("  •  "),
 			styling.BotCommand("/admin"), styling.Plain("  •  "),
+			styling.BotCommand("/setapp"), styling.Plain("  •  "),
 			styling.BotCommand("/maintenance"), styling.Plain("\n"),
 			styling.BotCommand("/ban"), styling.Plain("  •  "),
 			styling.BotCommand("/unban"), styling.Plain("  •  "),
@@ -323,7 +337,7 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 }
 
 func (h *Handler) handleStart(ctx context.Context, senderID int64, e tg.Entities, u *tg.UpdateNewMessage) error {
-	_, err := h.replySender(e, u).NoWebpage().StyledText(ctx, h.buildStartStyled(senderID)...)
+	_, err := h.replySender(e, u).NoWebpage().Markup(h.buildStartMarkup()).StyledText(ctx, h.buildStartStyled(senderID)...)
 	return err
 }
 
@@ -481,36 +495,15 @@ func (h *Handler) handleAdminCommand(ctx context.Context, senderID int64, e tg.E
 		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
 		return err
 	}
-	baseURL := h.cfg.GetBaseURL()
-	tok, err := h.signer.SignAdminSession(fmt.Sprintf("owner:%d", senderID), 5*time.Minute)
+	textOpts, replyMarkup, err := h.buildDynamicAdminReply(senderID)
 	if err != nil {
 		return err
 	}
-	ssoURL := fmt.Sprintf("%s/admin/sso?token=%s", baseURL, url.QueryEscape(tok))
-	dashURL := baseURL + "/admin"
-
 	builder := h.replySender(e, u).NoWebpage()
-	var rows []tg.KeyboardInlineButtonRow
-	if strings.HasPrefix(baseURL, "https://") {
-		row := []tg.KeyboardInlineButton{
-			markup.URL("🚀 Open Admin Dashboard", ssoURL, markup.StyleBgPrimary()),
-		}
-		if len(dashURL) <= maxCopyButtonTextLen {
-			row = append(row, markup.Copy("📋 Copy URL", dashURL))
-		}
-		rows = append(rows, markup.InlineButtonRow(row...))
+	if replyMarkup != nil {
+		builder = builder.Markup(replyMarkup)
 	}
-	if len(rows) > 0 {
-		builder = builder.Markup(markup.InlineKeyboard(rows...))
-	}
-
-	_, err = builder.StyledText(ctx,
-		styling.Bold("🔐 Admin Panel Access"),
-		styling.Plain("\n\n"),
-		styling.Blockquote("One-click owner SSO session expires in 5 minutes.", false),
-		styling.Plain("\n\nDashboard:\n"), styling.Code(dashURL),
-		styling.Plain("\n\nOwner SSO Link:\n"), styling.Code(ssoURL),
-	)
+	_, err = builder.StyledText(ctx, textOpts...)
 	return err
 }
 

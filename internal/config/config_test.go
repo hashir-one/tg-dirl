@@ -202,4 +202,61 @@ func TestKeepAliveDefaultsPatchAndLegacySettingsMigration(t *testing.T) {
 	if en2 || iv2 != 120 {
 		t.Fatalf("expected explicit disable + 120s to persist across restart, got enabled=%v interval=%d", en2, iv2)
 	}
+	if reloaded.GetAdminPath() != DefaultAdminPath || !reloaded.IsAdminStealth() {
+		t.Fatalf("expected legacy migration to default admin_path=%q stealth=true, got path=%q stealth=%v", DefaultAdminPath, reloaded.GetAdminPath(), reloaded.IsAdminStealth())
+	}
+}
+
+func TestAdminPathStealthAndAppReleaseConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DATA_DIR", tmpDir)
+	t.Setenv("API_ID", "123456")
+	t.Setenv("API_HASH", "test-api-hash")
+	t.Setenv("BOT_TOKEN", "123:testbot")
+	t.Setenv("LOG_CHANNEL", "-1006006405126")
+	t.Setenv("ADMIN_PATH", "hx-console/")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.GetAdminPath() != "/hx-console" || !cfg.IsAdminStealth() {
+		t.Fatalf("unexpected admin defaults: path=%q stealth=%v", cfg.GetAdminPath(), cfg.IsAdminStealth())
+	}
+
+	// Reserved paths must fail normalization.
+	for _, bad := range []string{"/", "/admin", "/admin/sub", "/dl", "/api", "/sso", "/download", "/bad path!"} {
+		if _, err := NormalizeAdminPath(bad); err == nil {
+			t.Fatalf("expected NormalizeAdminPath(%q) to fail", bad)
+		}
+	}
+
+	newPath := "/vault-ops/"
+	stealthOff := false
+	ver := "1.2.0"
+	msgID := 777
+	sha := "abcdef123456"
+	size := int64(28_000_000)
+	if _, err := cfg.ApplyRuntimePatch(RuntimePatch{
+		AdminPath:    &newPath,
+		AdminStealth: &stealthOff,
+		AppVersion:   &ver,
+		AppAPKMsgID:  &msgID,
+		AppAPKSHA256: &sha,
+		AppAPKSize:   &size,
+	}); err != nil {
+		t.Fatalf("ApplyRuntimePatch failed: %v", err)
+	}
+
+	reloaded, err := Load("")
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if reloaded.GetAdminPath() != "/vault-ops" || reloaded.IsAdminStealth() {
+		t.Fatalf("persisted admin config mismatch: path=%q stealth=%v", reloaded.GetAdminPath(), reloaded.IsAdminStealth())
+	}
+	app := reloaded.GetAppReleaseInfo()
+	if app.Version != "1.2.0" || app.MsgID != 777 || app.SHA256 != "abcdef123456" || app.Size != 28_000_000 {
+		t.Fatalf("persisted app release mismatch: %+v", app)
+	}
 }

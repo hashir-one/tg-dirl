@@ -97,23 +97,85 @@ func (s *Server) AttachKeepAlive(ka *state.KeepAlivePinger) {
 	s.keepAlive = ka
 }
 
-func (s *Server) handleAdminPage(w http.ResponseWriter, _ *http.Request) {
-	html, err := web.AdminHTML()
-	if err != nil {
-		http.Error(w, "Admin UI unavailable", http.StatusInternalServerError)
+func (s *Server) hasValidAdminCookie(r *http.Request) (string, bool) {
+	c, err := r.Cookie(adminCookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return "", false
+	}
+	sub, err := s.signer.VerifyAdminSession(c.Value)
+	if err != nil || strings.TrimSpace(sub) == "" {
+		return "", false
+	}
+	return sub, true
+}
+
+func (s *Server) consumeSSONonce(nonce string, exp time.Time) bool {
+	if nonce == "" {
+		return false
+	}
+	now := time.Now()
+	s.ssoMu.Lock()
+	defer s.ssoMu.Unlock()
+	if s.ssoUsed == nil {
+		s.ssoUsed = make(map[string]time.Time)
+	}
+	for k, e := range s.ssoUsed {
+		if now.After(e.Add(time.Minute)) {
+			delete(s.ssoUsed, k)
+		}
+	}
+	if _, alreadyUsed := s.ssoUsed[nonce]; alreadyUsed {
+		return false
+	}
+	if exp.IsZero() {
+		exp = now.Add(10 * time.Minute)
+	}
+	s.ssoUsed[nonce] = exp
+	return true
+}
+
+func isPrefetchRequest(r *http.Request) bool {
+	if r.Method == http.MethodHead || isPreviewCrawler(r.UserAgent()) {
+		return true
+	}
+	if strings.EqualFold(r.Header.Get("Purpose"), "prefetch") ||
+		strings.Contains(strings.ToLower(r.Header.Get("Sec-Purpose")), "prefetch") {
+		return true
+	}
+	return false
+}
+
+func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
 		return
 	}
+	if s.cfg.IsAdminStealth() {
+		if _, ok := s.hasValidAdminCookie(r); !ok {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	pageBytes := web.AdminHTMLWithBase(s.cfg.GetAdminPath(), s.cfg.GetBrandName())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(html)
+	_, _ = w.Write(pageBytes)
 }
 
-func (s *Server) handleAdminSSO(w http.ResponseWriter, r *http.Request) {
-	tok := strings.TrimSpace(r.URL.Query().Get("token"))
-	sub, err := s.signer.VerifyAdminSession(tok)
-	if err != nil || !strings.HasPrefix(sub, "owner:") {
-		http.Error(w, "Invalid or expired admin login link. Run /admin again in Telegram.", http.StatusForbidden)
+func (s *Server) handleDynamicAdminSSO(w http.ResponseWriter, r *http.Request) {
+	if isPrefetchRequest(r) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	tok := strings.TrimSpace(r.PathValue("token"))
+	sub, nonce, exp, err := s.signer.VerifyAdminSSO(tok)
+	if err != nil || (!strings.HasPrefix(sub, "owner:") && !strings.HasPrefix(sub, "cli:")) {
+		http.Error(w, "Invalid or expired dynamic SSO link. Run /admin in Telegram or aurora-admin on the VPS.", http.StatusForbidden)
+		return
+	}
+	if !s.consumeSSONonce(nonce, exp) {
+		http.Error(w, "This dynamic SSO link has already been used. Generate a new link via /admin or aurora-admin.", http.StatusForbidden)
 		return
 	}
 
@@ -122,11 +184,50 @@ func (s *Server) handleAdminSSO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to issue admin session", http.StatusInternalServerError)
 		return
 	}
-	s.setAdminCookie(w, r, sessTok, int(adminSessionTTL.Seconds()))
-	http.Redirect(w, r, "/admin", http.StatusFound)
+	s.setAdminCookieAt(w, r, s.cfg.GetAdminPath(), sessTok, int(adminSessionTTL.Seconds()))
+	http.Redirect(w, r, s.cfg.GetAdminPath(), http.StatusFound)
+}
+
+func (s *Server) handleAdminSSO(w http.ResponseWriter, r *http.Request) {
+	if isPrefetchRequest(r) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	var sub string
+	if ssoSub, nonce, exp, ssoErr := s.signer.VerifyAdminSSO(tok); ssoErr == nil {
+		if !strings.HasPrefix(ssoSub, "owner:") && !strings.HasPrefix(ssoSub, "cli:") {
+			http.Error(w, "Invalid SSO subject.", http.StatusForbidden)
+			return
+		}
+		if !s.consumeSSONonce(nonce, exp) {
+			http.Error(w, "This dynamic SSO link has already been used. Generate a new link.", http.StatusForbidden)
+			return
+		}
+		sub = ssoSub
+	} else {
+		sessSub, err := s.signer.VerifyAdminSession(tok)
+		if err != nil || (!strings.HasPrefix(sessSub, "owner:") && !strings.HasPrefix(sessSub, "cli:")) {
+			http.Error(w, "Invalid or expired admin login link. Run /admin in Telegram or aurora-admin on the VPS.", http.StatusForbidden)
+			return
+		}
+		sub = sessSub
+	}
+
+	sessTok, err := s.signer.SignAdminSession(sub, adminSessionTTL)
+	if err != nil {
+		http.Error(w, "Failed to issue admin session", http.StatusInternalServerError)
+		return
+	}
+	s.setAdminCookieAt(w, r, s.cfg.GetAdminPath(), sessTok, int(adminSessionTTL.Seconds()))
+	http.Redirect(w, r, s.cfg.GetAdminPath(), http.StatusFound)
 }
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.IsAdminStealth() {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+		return
+	}
 	ip := extractClientIP(r)
 	now := time.Now()
 	if !s.loginLim.allow(ip, now) {
@@ -182,13 +283,20 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) setAdminCookie(w http.ResponseWriter, r *http.Request, val string, maxAge int) {
+	s.setAdminCookieAt(w, r, s.cfg.GetAdminPath(), val, maxAge)
+}
+
+func (s *Server) setAdminCookieAt(w http.ResponseWriter, r *http.Request, cookiePath, val string, maxAge int) {
+	if strings.TrimSpace(cookiePath) == "" {
+		cookiePath = config.DefaultAdminPath
+	}
 	isHTTPS := r.TLS != nil ||
 		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
 		strings.HasPrefix(s.cfg.GetBaseURL(), "https://")
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminCookieName,
 		Value:    val,
-		Path:     "/",
+		Path:     cookiePath,
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   isHTTPS,
@@ -312,10 +420,22 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	prevAdminPath := s.cfg.GetAdminPath()
+	curSub, _ := s.hasValidAdminCookie(r)
+	if curSub == "" {
+		curSub = "owner:panel"
+	}
+
 	updated, err := s.cfg.ApplyRuntimePatch(patch)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if updated.AdminPath != prevAdminPath {
+		if sessTok, sErr := s.signer.SignAdminSession(curSub, adminSessionTTL); sErr == nil {
+			s.setAdminCookieAt(w, r, prevAdminPath, "", -1)
+			s.setAdminCookieAt(w, r, updated.AdminPath, sessTok, int(adminSessionTTL.Seconds()))
+		}
 	}
 	s.syncRuntimeDeps(updated, true)
 	s.log.Info("Runtime settings updated via Admin Panel",
@@ -425,12 +545,12 @@ func (s *Server) handleAdminRemoteWorkerSSO(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	tok, err := s.signer.SignAdminSession("owner:panel", 5*time.Minute)
+	tok, err := s.signer.SignAdminSSO("owner:panel", 5*time.Minute)
 	if err != nil {
 		http.Error(w, "Failed to sign SSO token", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, target+"/admin/sso?token="+url.QueryEscape(tok), http.StatusFound)
+	http.Redirect(w, r, target+"/sso/"+url.PathEscape(tok), http.StatusFound)
 }
 
 func (s *Server) handleAdminClearCooldown(w http.ResponseWriter, r *http.Request) {

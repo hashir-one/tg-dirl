@@ -13,6 +13,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"tg-dirl/internal/config"
+	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
 )
@@ -124,8 +125,68 @@ func TestStartAndClusterSummaryUI(t *testing.T) {
 	if strings.Contains(userMsg, "/broadcast") {
 		t.Fatalf("non-owner /start should not list owner commands:\n%s", userMsg)
 	}
+	if !strings.Contains(userMsg, "/app") {
+		t.Fatalf("expected /app command in /start guide:\n%s", userMsg)
+	}
 	ownerMsg, _ := renderStyledTextForTest(t, h.buildStartStyled(2139560486))
-	if !strings.Contains(ownerMsg, "/broadcast") || !strings.Contains(ownerMsg, "19 worker bots") {
+	if !strings.Contains(ownerMsg, "/broadcast") || !strings.Contains(ownerMsg, "/setapp") || !strings.Contains(ownerMsg, "19 worker bots") {
 		t.Fatalf("owner /start missing expected cluster info or commands:\n%s", ownerMsg)
+	}
+}
+
+func TestDynamicAdminSSOReplyAndAppReleaseCard(t *testing.T) {
+	cfg := &config.Config{
+		BaseURL:      "https://oracle.hxdev.in",
+		BrandName:    "tg-dirl",
+		AdminPath:    "/ops",
+		AppVersion:   "1.0.5",
+		AppAPKSize:   28 * 1024 * 1024,
+		AppAPKSHA256: "abcdef0123456789abcdef0123456789",
+	}
+	signer := tgcrypto.NewSigner([]byte("bot-sso-secret-test-key-32bytes!"))
+	h := &Handler{cfg: cfg, signer: signer}
+
+	// Verify /start inline keyboard carries callback app:download + website button.
+	startKB, ok := h.buildStartMarkup().(*tg.ReplyInlineMarkup)
+	if !ok || len(startKB.Rows) == 0 || len(startKB.Rows[0].Buttons) != 2 {
+		t.Fatalf("unexpected /start inline markup: %#v", h.buildStartMarkup())
+	}
+	cbBtn, ok := startKB.Rows[0].Buttons[0].Type.(*tg.InlineButtonTypeCallback)
+	if !ok || string(cbBtn.Data) != callbackAppDownload {
+		t.Fatalf("expected callback button %q, got %#v", callbackAppDownload, startKB.Rows[0].Buttons[0].Type)
+	}
+
+	// Verify /admin emits dynamic single-use /sso/{token} links without static /admin path.
+	opts1, kb1, err := h.buildDynamicAdminReply(2139560486)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts2, _, err := h.buildDynamicAdminReply(2139560486)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body1, _ := renderStyledTextForTest(t, opts1)
+	body2, _ := renderStyledTextForTest(t, opts2)
+	if body1 == body2 {
+		t.Fatalf("expected each /admin invocation to produce a distinct dynamic SSO URL")
+	}
+	if strings.Contains(body1, "/admin") || !strings.Contains(body1, "https://oracle.hxdev.in/sso/") {
+		t.Fatalf("unexpected dynamic /admin output:\n%s", body1)
+	}
+	adminKB, ok := kb1.(*tg.ReplyInlineMarkup)
+	if !ok || len(adminKB.Rows) != 1 {
+		t.Fatalf("expected dynamic SSO URL button")
+	}
+
+	// Verify /app download card formatting + direct HTTPS button.
+	appOpts, appKB := h.buildAppDownloadReply(cfg.GetAppReleaseInfo())
+	appBody, _ := renderStyledTextForTest(t, appOpts)
+	if !strings.Contains(appBody, "AuroraFlix Android App (v1.0.5)") || !strings.Contains(appBody, "SHA-256: abcdef0123456789...") {
+		t.Fatalf("unexpected /app download card:\n%s", appBody)
+	}
+	appIkb := appKB.(*tg.ReplyInlineMarkup)
+	urlBtn := appIkb.Rows[0].Buttons[0].Type.(*tg.InlineButtonTypeURL)
+	if urlBtn.URL != "https://oracle.hxdev.in/download/auroraflix.apk" {
+		t.Fatalf("unexpected APK download URL button: %q", urlBtn.URL)
 	}
 }

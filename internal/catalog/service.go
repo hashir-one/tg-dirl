@@ -90,6 +90,10 @@ type Service struct {
 	activeSources sync.Map // channelID int64 -> bool
 	tmdbWake      chan struct{}
 	thumbPruneAt  atomic.Int64
+
+	pubStatsMu    sync.Mutex
+	pubStatsCache db.CatalogPublicStats
+	pubStatsExp   time.Time
 }
 
 // NewService constructs a catalog Service wired to PostgreSQL, Telegram Pool, and disk thumbnail cache.
@@ -849,4 +853,37 @@ func (s *Service) autoDelete() bool {
 		return false
 	}
 	return s.cfg.GetAutoDeleteDuplicates()
+}
+
+type publicStatsBackend interface {
+	GetCatalogPublicStats(ctx context.Context) (db.CatalogPublicStats, error)
+}
+
+// PublicStats returns cached (60s TTL) aggregate catalog totals safe for unauthenticated landing pages.
+func (s *Service) PublicStats(ctx context.Context) (db.CatalogPublicStats, error) {
+	if s == nil {
+		return db.CatalogPublicStats{}, nil
+	}
+	now := time.Now()
+	s.pubStatsMu.Lock()
+	if !s.pubStatsExp.IsZero() && now.Before(s.pubStatsExp) {
+		cached := s.pubStatsCache
+		s.pubStatsMu.Unlock()
+		return cached, nil
+	}
+	s.pubStatsMu.Unlock()
+
+	backend, ok := s.db.(publicStatsBackend)
+	if !ok {
+		return db.CatalogPublicStats{}, nil
+	}
+	stats, err := backend.GetCatalogPublicStats(ctx)
+	if err != nil {
+		return stats, err
+	}
+	s.pubStatsMu.Lock()
+	s.pubStatsCache = stats
+	s.pubStatsExp = time.Now().Add(60 * time.Second)
+	s.pubStatsMu.Unlock()
+	return stats, nil
 }

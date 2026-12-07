@@ -8,6 +8,7 @@ import (
 	"html"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,9 +20,11 @@ import (
 	"tg-dirl/internal/bot"
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/db"
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
 	tginternal "tg-dirl/internal/tg"
+	"tg-dirl/internal/web"
 )
 
 // MetaLookup resolves FileMeta by LOG_CHANNEL message ID.
@@ -64,6 +67,11 @@ type Server struct {
 	catalog   CatalogProvider
 	appDB     AppUserDatabase
 	loginLim  *loginLimiter
+	botUserFn func() string
+	apkPubFn  AppAPKPublisher
+	adminMux  *http.ServeMux
+	ssoMu     sync.Mutex
+	ssoUsed   map[string]time.Time
 
 	httpServer *http.Server
 	startedAt  time.Time
@@ -121,30 +129,39 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /watch/{token}/{filename}", s.handleWatch)
 	mux.HandleFunc("GET /meta/{token}", s.handleMetalink)
 	mux.HandleFunc("GET /meta/{token}/{filename}", s.handleMetalink)
-	mux.HandleFunc("GET /admin", s.handleAdminPage)
-	mux.HandleFunc("GET /admin/sso", s.handleAdminSSO)
-	mux.HandleFunc("POST /admin/api/login", s.handleAdminLogin)
-	mux.HandleFunc("POST /admin/api/logout", s.handleAdminLogout)
-	mux.HandleFunc("GET /admin/api/overview", s.requireAdmin(s.handleAdminOverview))
-	mux.HandleFunc("GET /admin/api/settings", s.requireAdmin(s.handleAdminGetSettings))
-	mux.HandleFunc("PUT /admin/api/settings", s.requireAdmin(s.handleAdminUpdateSettings))
-	mux.HandleFunc("POST /admin/api/settings/reset", s.requireAdmin(s.handleAdminResetSettings))
-	mux.HandleFunc("POST /admin/api/workers/ping", s.requireAdmin(s.handleAdminPingWorkers))
-	mux.HandleFunc("POST /admin/api/workers/{id}/clear-cooldown", s.requireAdmin(s.handleAdminClearCooldown))
-	mux.HandleFunc("POST /admin/api/remote-workers/probe", s.requireAdmin(s.handleAdminProbeRemoteWorkers))
-	mux.HandleFunc("POST /admin/api/keepalive/ping", s.requireAdmin(s.handleAdminPingKeepAlive))
-	mux.HandleFunc("GET /admin/api/remote-workers/sso", s.requireAdmin(s.handleAdminRemoteWorkerSSO))
-	mux.HandleFunc("GET /admin/api/files", s.requireAdmin(s.handleAdminListFiles))
-	mux.HandleFunc("DELETE /admin/api/files/{msgID}", s.requireAdmin(s.handleAdminDeleteFile))
-	mux.HandleFunc("GET /admin/api/logs", s.requireAdmin(s.handleAdminLogs))
-	mux.HandleFunc("POST /admin/api/catalog/sync", s.requireAdmin(s.handleAdminCatalogSync))
-	mux.HandleFunc("GET /admin/api/catalog/sources", s.requireAdmin(s.handleAdminListCatalogSources))
-	mux.HandleFunc("POST /admin/api/catalog/sources", s.requireAdmin(s.handleAdminAddCatalogSource))
-	mux.HandleFunc("POST /admin/api/catalog/sources/{id}/sync", s.requireAdmin(s.handleAdminSyncCatalogSource))
-	mux.HandleFunc("POST /admin/api/catalog/sources/{id}/pause", s.requireAdmin(s.handleAdminPauseCatalogSource))
-	mux.HandleFunc("DELETE /admin/api/catalog/sources/{id}", s.requireAdmin(s.handleAdminDeleteCatalogSource))
-	mux.HandleFunc("GET /admin/api/app-users", s.requireAdmin(s.handleAdminListAppUsers))
-	mux.HandleFunc("POST /admin/api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
+	mux.HandleFunc("GET /sso/{token}", s.handleDynamicAdminSSO)
+	mux.HandleFunc("GET /download/auroraflix.apk", s.handleAppAPKDownload)
+	mux.HandleFunc("GET /download/app", s.handleAppAPKDownload)
+	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
+
+	// Relocated & dynamically prefix-dispatched Admin Panel (legacy /admin returns 404).
+	adminMux := http.NewServeMux()
+	adminMux.HandleFunc("GET /", s.handleAdminPage)
+	adminMux.HandleFunc("GET /sso", s.handleAdminSSO)
+	adminMux.HandleFunc("POST /api/login", s.handleAdminLogin)
+	adminMux.HandleFunc("POST /api/logout", s.handleAdminLogout)
+	adminMux.HandleFunc("GET /api/overview", s.requireAdmin(s.handleAdminOverview))
+	adminMux.HandleFunc("GET /api/settings", s.requireAdmin(s.handleAdminGetSettings))
+	adminMux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handleAdminUpdateSettings))
+	adminMux.HandleFunc("POST /api/settings/reset", s.requireAdmin(s.handleAdminResetSettings))
+	adminMux.HandleFunc("POST /api/app-release", s.requireAdmin(s.handleAdminUploadAppRelease))
+	adminMux.HandleFunc("POST /api/workers/ping", s.requireAdmin(s.handleAdminPingWorkers))
+	adminMux.HandleFunc("POST /api/workers/{id}/clear-cooldown", s.requireAdmin(s.handleAdminClearCooldown))
+	adminMux.HandleFunc("POST /api/remote-workers/probe", s.requireAdmin(s.handleAdminProbeRemoteWorkers))
+	adminMux.HandleFunc("POST /api/keepalive/ping", s.requireAdmin(s.handleAdminPingKeepAlive))
+	adminMux.HandleFunc("GET /api/remote-workers/sso", s.requireAdmin(s.handleAdminRemoteWorkerSSO))
+	adminMux.HandleFunc("GET /api/files", s.requireAdmin(s.handleAdminListFiles))
+	adminMux.HandleFunc("DELETE /api/files/{msgID}", s.requireAdmin(s.handleAdminDeleteFile))
+	adminMux.HandleFunc("GET /api/logs", s.requireAdmin(s.handleAdminLogs))
+	adminMux.HandleFunc("POST /api/catalog/sync", s.requireAdmin(s.handleAdminCatalogSync))
+	adminMux.HandleFunc("GET /api/catalog/sources", s.requireAdmin(s.handleAdminListCatalogSources))
+	adminMux.HandleFunc("POST /api/catalog/sources", s.requireAdmin(s.handleAdminAddCatalogSource))
+	adminMux.HandleFunc("POST /api/catalog/sources/{id}/sync", s.requireAdmin(s.handleAdminSyncCatalogSource))
+	adminMux.HandleFunc("POST /api/catalog/sources/{id}/pause", s.requireAdmin(s.handleAdminPauseCatalogSource))
+	adminMux.HandleFunc("DELETE /api/catalog/sources/{id}", s.requireAdmin(s.handleAdminDeleteCatalogSource))
+	adminMux.HandleFunc("GET /api/app-users", s.requireAdmin(s.handleAdminListAppUsers))
+	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
+	s.adminMux = adminMux
 
 	// AuroraFlix native Android catalog & sync endpoints
 	mux.HandleFunc("GET /api/app/info", s.handleAppInfo)
@@ -166,9 +183,33 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /api/app/password", s.requireApp(s.handleAppChangePassword))
 	mux.HandleFunc("POST /api/app/sync", s.requireApp(s.handleAppSync))
 
+	topHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		adminBase := s.cfg.GetAdminPath()
+		if adminBase != "" && (r.URL.Path == adminBase || strings.HasPrefix(r.URL.Path, adminBase+"/")) {
+			trimmed := strings.TrimPrefix(r.URL.Path, adminBase)
+			if trimmed == "" {
+				trimmed = "/"
+			}
+			r2 := r.Clone(r.Context())
+			u2 := *r.URL
+			u2.Path = trimmed
+			if r.URL.RawPath != "" {
+				rawTrimmed := strings.TrimPrefix(r.URL.RawPath, adminBase)
+				if rawTrimmed == "" {
+					rawTrimmed = "/"
+				}
+				u2.RawPath = rawTrimmed
+			}
+			r2.URL = &u2
+			adminMux.ServeHTTP(w, r2)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+
 	s.httpServer = &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           mux,
+		Handler:           topHandler,
 		ReadHeaderTimeout: 15 * time.Second,
 		WriteTimeout:      0, // Disabled so multi-hour 4 GB IDM/FDM downloads are never terminated.
 		IdleTimeout:       120 * time.Second,
@@ -212,17 +253,103 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	ready := s.isReady()
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		brand := html.EscapeString(s.cfg.GetBrandName())
-		stateTxt := "Starting..."
-		if ready {
-			stateTxt = "Online &amp; Ready"
+		if s.cfg.IsWorkerMode() {
+			brand := html.EscapeString(s.cfg.GetBrandName())
+			stateTxt := "Edge Worker Starting..."
+			if ready {
+				stateTxt = "Edge Stream Worker &bull; Online"
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Edge Worker</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#040406;color:#f8fafc;font-family:system-ui,sans-serif;padding:20px}.card{max-width:440px;width:100%%;background:rgba(15,16,22,.82);border:1px solid rgba(212,175,55,.28);border-radius:18px;padding:28px;text-align:center}.badge{display:inline-block;margin-top:12px;padding:6px 12px;border-radius:999px;background:rgba(212,175,55,.15);color:#f6df8a;font-size:.82rem;font-weight:700}</style></head><body><div class="card"><h1 style="margin:0 0 8px">%s</h1><p style="color:#94a3b8;font-size:.92rem;margin:0">Distributed MTProto Range Streaming Node</p><div class="badge">%s</div></div></body></html>`, brand, brand, stateTxt)
+			return
+		}
+
+		statusTxt := "Cluster Online"
+		if !ready {
+			statusTxt = "Starting Cluster..."
 		}
 		if s.cfg.IsMaintenanceMode() {
-			stateTxt = "Maintenance Mode"
+			statusTxt = "Maintenance Mode"
 		}
+
+		origin := s.cfg.GetBaseURL()
+		if origin == "" && r.Host != "" {
+			scheme := "https"
+			if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "http"
+			}
+			origin = scheme + "://" + r.Host
+		}
+
+		var botUser, tgURL string
+		if s.botUserFn != nil {
+			botUser = strings.TrimPrefix(strings.TrimSpace(s.botUserFn()), "@")
+			if botUser != "" {
+				tgURL = "https://t.me/" + url.PathEscape(botUser) + "?start=app"
+			}
+		}
+
+		rel, hasAPK, _ := s.inspectAPKAvailability()
+		var apkDLURL, apkSizeTxt string
+		if hasAPK {
+			apkDLURL = "/download/auroraflix.apk"
+			if rel.Size > 0 {
+				apkSizeTxt = fmt.Sprintf("%.1f MB", float64(rel.Size)/(1024*1024))
+			}
+		}
+
+		var stats db.CatalogPublicStats
+		if sp, ok := s.catalog.(interface {
+			PublicStats(context.Context) (db.CatalogPublicStats, error)
+		}); ok {
+			if st, err := sp.PublicStats(r.Context()); err == nil {
+				stats = st
+			}
+		}
+
+		healthyBots := 0
+		if s.adminPool != nil {
+			for _, snap := range s.adminPool.Snapshots() {
+				if snap.Healthy {
+					healthyBots++
+				}
+			}
+		}
+		clusterNodes := 1
+		if s.nodes != nil {
+			for _, rn := range s.nodes.Statuses() {
+				if rn.Healthy {
+					clusterNodes++
+					healthyBots += rn.BotWorkers
+				}
+			}
+		}
+
+		pageHTML := web.RenderHomeHTML(web.HomeViewData{
+			BrandName:       s.cfg.GetBrandName(),
+			StatusText:      statusTxt,
+			IsOnline:        ready,
+			MaintenanceMode: s.cfg.IsMaintenanceMode(),
+			ServerOrigin:    origin,
+			BotUsername:     botUser,
+			TelegramBotURL:  tgURL,
+			AppVersion:      rel.Version,
+			APKDownloadURL:  apkDLURL,
+			APKSizeText:     apkSizeTxt,
+			APKSHA256:       rel.SHA256,
+			ReleaseNotes:    rel.ReleaseNotes,
+			MoviesCount:     formatIntWithCommas(stats.Movies),
+			SeriesCount:     formatIntWithCommas(stats.Series),
+			IndexedFiles:    formatIntWithCommas(stats.IndexedFiles),
+			HealthyBots:     healthyBots,
+			ClusterNodes:    clusterNodes,
+			Year:            time.Now().UTC().Format("2006"),
+		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#090d16;color:#f1f5f9;font-family:system-ui,sans-serif;padding:20px}.card{max-width:440px;width:100%%;background:#111827;border:1px solid rgba(148,163,184,.18);border-radius:16px;padding:26px;text-align:center}.btn{display:inline-block;margin-top:16px;padding:10px 18px;border-radius:10px;background:#38bdf8;color:#fff;text-decoration:none;font-weight:600}</style></head><body><div class="card"><h1 style="margin:0 0 8px">%s</h1><p style="color:#94a3b8;margin:0 0 12px">Status: <b>%s</b></p><p style="color:#94a3b8;font-size:.9rem;margin:0">High-speed Telegram MTProto Direct Link &amp; Streaming Server</p><a class="btn" href="/admin">Open Admin Panel</a></div></body></html>`, brand, brand, stateTxt)
+		_, _ = w.Write([]byte(pageHTML))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -231,6 +358,28 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		"service": "tg-dirl",
 		"ready":   ready,
 	})
+}
+
+func formatIntWithCommas(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	var out []byte
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, byte(c))
+	}
+	if neg {
+		return "-" + string(out)
+	}
+	return string(out)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,17 +30,66 @@ import (
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe local /healthz endpoint and exit")
+	adminSSO := flag.Bool("admin-sso", false, "mint a dynamic single-use Admin SSO link and exit")
+	ssoTTL := flag.Duration("sso-ttl", 5*time.Minute, "lifetime for dynamic --admin-sso link")
+	ssoURL := flag.String("sso-url", "", "optional target base URL override for --admin-sso")
 	envPath := flag.String("env", ".env", "optional path to .env file")
 	flag.Parse()
 
 	if *healthcheck {
 		os.Exit(runHealthcheck())
 	}
+	if *adminSSO {
+		if err := runAdminSSO(*envPath, *ssoTTL, *ssoURL); err != nil {
+			fmt.Fprintf(os.Stderr, "admin-sso error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := runServer(*envPath); err != nil {
 		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func runAdminSSO(envPath string, ttl time.Duration, overrideURL string) error {
+	if envPath == ".env" {
+		if _, stErr := os.Stat(envPath); errors.Is(stErr, os.ErrNotExist) {
+			const systemdEnv = "/etc/tg-dirl/tg-dirl.env"
+			if _, sysErr := os.Stat(systemdEnv); sysErr == nil {
+				envPath = systemdEnv
+			}
+		}
+	}
+	cfg, err := config.Load(envPath)
+	if err != nil {
+		return err
+	}
+	if cfg.DatabaseURL != "" {
+		dbCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		if pgStore, dbErr := db.Open(dbCtx, cfg.DatabaseURL, zap.NewNop()); dbErr == nil {
+			_ = cfg.AttachSettingsBackend(dbCtx, pgStore)
+			pgStore.Close()
+		}
+		cancel()
+	}
+	if len(cfg.SecretKey) == 0 {
+		return errors.New("SECRET_KEY is not configured or persisted yet; start server once first")
+	}
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(overrideURL), "/")
+	if baseURL == "" {
+		baseURL = cfg.GetBaseURL()
+	}
+	tok, err := tgcrypto.NewSigner(cfg.SecretKey).SignAdminSSO("cli:vps", ttl)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s/sso/%s\n", baseURL, url.PathEscape(tok))
+	return nil
 }
 
 func runHealthcheck() int {
@@ -103,10 +154,9 @@ func runServer(envPath string) error {
 		)
 	}
 	if cfg.GeneratedAdminPassword {
-		log.Warn("ADMIN_PASSWORD is not set; generated and saved hashed initial admin password (use /admin in Telegram or change it in Admin UI)",
+		log.Warn("ADMIN_PASSWORD is not set; generated initial password (use /admin in Telegram or --admin-sso on VPS to sign in)",
 			zap.String("admin_user", cfg.AdminUser),
-			zap.String("initial_password", cfg.InitialAdminPassword),
-			zap.String("admin_url", cfg.GetBaseURL()+"/admin"),
+			zap.String("admin_path", cfg.GetAdminPath()),
 		)
 	}
 
@@ -127,6 +177,7 @@ func runServer(envPath string) error {
 
 	httpSrv := server.NewServer(cfg, log, signer, resolver, streamer, pool.Ready)
 	httpSrv.AttachAdmin(st, pool, streamer, nodePool)
+	httpSrv.AttachBotUsernameFn(pool.PrimaryUsername)
 	httpSrv.AttachKeepAlive(keepAlive)
 	keepAlive.Start(ctx)
 	var catSvc *catalog.Service
@@ -135,6 +186,7 @@ func runServer(envPath string) error {
 	} else {
 		nodePool.Start(ctx)
 		h := bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)
+		httpSrv.AttachAPKPublisher(h)
 		if pgStore != nil {
 			h.AttachDB(pgStore)
 			httpSrv.AttachAppDB(pgStore)

@@ -20,7 +20,12 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-const settingsFileName = "settings.json"
+const (
+	settingsFileName       = "settings.json"
+	currentSettingsVersion = 3
+	// DefaultAdminPath relocates the Admin Panel away from the legacy /admin endpoint.
+	DefaultAdminPath = "/ops"
+)
 
 // SettingsBackend persists serialized node settings outside local container storage (e.g. PostgreSQL).
 type SettingsBackend interface {
@@ -58,6 +63,15 @@ type RuntimeSettings struct {
 	EnableAppSignup         bool     `json:"enable_app_signup"`
 	DuplicateEditionPolicy  string   `json:"duplicate_edition_policy"`
 	AutoDeleteDuplicates    bool     `json:"auto_delete_duplicates"`
+	AdminPath               string   `json:"admin_path"`
+	AdminStealth            bool     `json:"admin_stealth"`
+	AppVersion              string   `json:"app_version"`
+	AppAPKMsgID             int      `json:"app_apk_msg_id"`
+	AppAPKURL               string   `json:"app_apk_url"`
+	AppAPKFileName          string   `json:"app_apk_file_name"`
+	AppAPKSize              int64    `json:"app_apk_size"`
+	AppAPKSHA256            string   `json:"app_apk_sha256"`
+	AppReleaseNotes         string   `json:"app_release_notes"`
 }
 
 // RuntimePatch updates any non-nil runtime field atomically.
@@ -90,6 +104,15 @@ type RuntimePatch struct {
 	EnableAppSignup         *bool     `json:"enable_app_signup,omitempty"`
 	DuplicateEditionPolicy  *string   `json:"duplicate_edition_policy,omitempty"`
 	AutoDeleteDuplicates    *bool     `json:"auto_delete_duplicates,omitempty"`
+	AdminPath               *string   `json:"admin_path,omitempty"`
+	AdminStealth            *bool     `json:"admin_stealth,omitempty"`
+	AppVersion              *string   `json:"app_version,omitempty"`
+	AppAPKMsgID             *int      `json:"app_apk_msg_id,omitempty"`
+	AppAPKURL               *string   `json:"app_apk_url,omitempty"`
+	AppAPKFileName          *string   `json:"app_apk_file_name,omitempty"`
+	AppAPKSize              *int64    `json:"app_apk_size,omitempty"`
+	AppAPKSHA256            *string   `json:"app_apk_sha256,omitempty"`
+	AppReleaseNotes         *string   `json:"app_release_notes,omitempty"`
 	AdminUser               *string   `json:"admin_user,omitempty"`
 	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
 }
@@ -112,6 +135,8 @@ type BootSummary struct {
 	SecretFingerprint   string `json:"secret_fingerprint"`
 	AdminUser           string `json:"admin_user"`
 	AdminPasswordSource string `json:"admin_password_source"`
+	AdminPath           string `json:"admin_path"`
+	AdminStealth        bool   `json:"admin_stealth"`
 }
 
 type persistedSettingsFile struct {
@@ -246,7 +271,7 @@ func (c *Config) initDataDirAndPersistedState(needSecret bool) error {
 }
 
 func (c *Config) applyRuntimeLocked(rt *RuntimeSettings) error {
-	return c.applyRuntimeWithVersionLocked(rt, 2)
+	return c.applyRuntimeWithVersionLocked(rt, currentSettingsVersion)
 }
 
 func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int) error {
@@ -342,6 +367,27 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 			c.DuplicateEditionPolicy = "keep_all_versions"
 		}
 	}
+	if version >= 3 {
+		if ap := strings.TrimSpace(rt.AdminPath); ap != "" {
+			if norm, err := NormalizeAdminPath(ap); err == nil {
+				c.AdminPath = norm
+			}
+		}
+		c.AdminStealth = rt.AdminStealth
+		if v := strings.TrimSpace(rt.AppVersion); v != "" {
+			c.AppVersion = v
+		}
+		c.AppAPKMsgID = rt.AppAPKMsgID
+		c.AppAPKURL = strings.TrimRight(strings.TrimSpace(rt.AppAPKURL), "/")
+		if fn := strings.TrimSpace(rt.AppAPKFileName); fn != "" {
+			c.AppAPKFileName = fn
+		}
+		if rt.AppAPKSize >= 0 {
+			c.AppAPKSize = rt.AppAPKSize
+		}
+		c.AppAPKSHA256 = strings.TrimSpace(rt.AppAPKSHA256)
+		c.AppReleaseNotes = strings.TrimSpace(rt.AppReleaseNotes)
+	}
 	return nil
 }
 
@@ -386,7 +432,39 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		EnableAppSignup:         c.EnableAppSignup,
 		DuplicateEditionPolicy:  c.effectiveDupPolicyLocked(),
 		AutoDeleteDuplicates:    c.AutoDeleteDuplicates,
+		AdminPath:               c.effectiveAdminPathLocked(),
+		AdminStealth:            c.AdminStealth,
+		AppVersion:              c.effectiveAppVersionLocked(),
+		AppAPKMsgID:             c.AppAPKMsgID,
+		AppAPKURL:               c.AppAPKURL,
+		AppAPKFileName:          c.effectiveAppAPKFileNameLocked(),
+		AppAPKSize:              c.AppAPKSize,
+		AppAPKSHA256:            c.AppAPKSHA256,
+		AppReleaseNotes:         c.AppReleaseNotes,
 	}
+}
+
+func (c *Config) effectiveAdminPathLocked() string {
+	if norm, err := NormalizeAdminPath(c.AdminPath); err == nil {
+		return norm
+	}
+	return DefaultAdminPath
+}
+
+func (c *Config) effectiveAppVersionLocked() string {
+	v := strings.TrimSpace(c.AppVersion)
+	if v == "" {
+		return "1.0.0"
+	}
+	return v
+}
+
+func (c *Config) effectiveAppAPKFileNameLocked() string {
+	n := strings.TrimSpace(c.AppAPKFileName)
+	if n == "" {
+		return "AuroraFlix.apk"
+	}
+	return n
 }
 
 func (c *Config) effectiveDupPolicyLocked() string {
@@ -564,6 +642,65 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	if p.AutoDeleteDuplicates != nil {
 		next.AutoDeleteDuplicates = *p.AutoDeleteDuplicates
 	}
+	if p.AdminPath != nil {
+		norm, err := NormalizeAdminPath(*p.AdminPath)
+		if err != nil {
+			return next, err
+		}
+		next.AdminPath = norm
+	}
+	if p.AdminStealth != nil {
+		next.AdminStealth = *p.AdminStealth
+	}
+	if p.AppVersion != nil {
+		v := strings.TrimSpace(*p.AppVersion)
+		if len(v) > 32 {
+			return next, errors.New("app_version must be at most 32 characters")
+		}
+		if v == "" {
+			v = "1.0.0"
+		}
+		next.AppVersion = v
+	}
+	if p.AppAPKMsgID != nil {
+		if *p.AppAPKMsgID < 0 {
+			return next, errors.New("app_apk_msg_id cannot be negative")
+		}
+		next.AppAPKMsgID = *p.AppAPKMsgID
+	}
+	if p.AppAPKURL != nil {
+		u := strings.TrimRight(strings.TrimSpace(*p.AppAPKURL), "/")
+		if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return next, errors.New("app_apk_url must start with http:// or https://")
+		}
+		next.AppAPKURL = u
+	}
+	if p.AppAPKFileName != nil {
+		fn := strings.TrimSpace(*p.AppAPKFileName)
+		if fn == "" {
+			fn = "AuroraFlix.apk"
+		}
+		if len(fn) > 120 {
+			fn = fn[:120]
+		}
+		next.AppAPKFileName = fn
+	}
+	if p.AppAPKSize != nil {
+		if *p.AppAPKSize < 0 {
+			return next, errors.New("app_apk_size cannot be negative")
+		}
+		next.AppAPKSize = *p.AppAPKSize
+	}
+	if p.AppAPKSHA256 != nil {
+		next.AppAPKSHA256 = strings.ToLower(strings.TrimSpace(*p.AppAPKSHA256))
+	}
+	if p.AppReleaseNotes != nil {
+		notes := strings.TrimSpace(*p.AppReleaseNotes)
+		if len(notes) > 1000 {
+			notes = notes[:1000]
+		}
+		next.AppReleaseNotes = notes
+	}
 
 	if err := c.applyRuntimeLocked(&next); err != nil {
 		return next, err
@@ -627,7 +764,7 @@ func (c *Config) saveCurrentLocked() error {
 		}
 	}
 	rt := c.snapshotRuntimeLocked()
-	cur.Version = 2
+	cur.Version = currentSettingsVersion
 	cur.Runtime = &rt
 	cur.AdminUser = c.AdminUser
 	if c.AdminPasswordHash != "" {
@@ -641,7 +778,7 @@ func (c *Config) saveCurrentLocked() error {
 }
 
 func (c *Config) writePersistedLocked(p *persistedSettingsFile) error {
-	p.Version = 2
+	p.Version = currentSettingsVersion
 	p.UpdatedAt = time.Now().UTC()
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
@@ -924,6 +1061,49 @@ func (c *Config) GetBrandName() string {
 	return c.effectiveBrandLocked()
 }
 
+func (c *Config) GetAdminPath() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveAdminPathLocked()
+}
+
+func (c *Config) IsAdminStealth() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.AdminStealth
+}
+
+// AppReleaseInfo describes the currently published AuroraFlix Android APK metadata.
+type AppReleaseInfo struct {
+	Version      string `json:"version"`
+	MsgID        int    `json:"msg_id"`
+	URL          string `json:"url"`
+	FileName     string `json:"file_name"`
+	Size         int64  `json:"size"`
+	SHA256       string `json:"sha256"`
+	ReleaseNotes string `json:"release_notes"`
+}
+
+func (c *Config) GetAppReleaseInfo() AppReleaseInfo {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return AppReleaseInfo{
+		Version:      c.effectiveAppVersionLocked(),
+		MsgID:        c.AppAPKMsgID,
+		URL:          c.AppAPKURL,
+		FileName:     c.effectiveAppAPKFileNameLocked(),
+		Size:         c.AppAPKSize,
+		SHA256:       c.AppAPKSHA256,
+		ReleaseNotes: c.AppReleaseNotes,
+	}
+}
+
+func (c *Config) GetDataDir() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.DataDir
+}
+
 func (c *Config) WatchPlayerEnabled() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1110,6 +1290,8 @@ func (c *Config) GetBootSummary() BootSummary {
 		SecretFingerprint:   c.SecretFingerprint(),
 		AdminUser:           c.AdminUser,
 		AdminPasswordSource: pwSrc,
+		AdminPath:           c.effectiveAdminPathLocked(),
+		AdminStealth:        c.AdminStealth,
 	}
 }
 
@@ -1143,7 +1325,59 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "ENABLE_APP_SIGNUP=%t\n", rt.EnableAppSignup)
 	fmt.Fprintf(&sb, "DUPLICATE_EDITION_POLICY=%s\n", rt.DuplicateEditionPolicy)
 	fmt.Fprintf(&sb, "AUTO_DELETE_DUPLICATES=%t\n", rt.AutoDeleteDuplicates)
+	fmt.Fprintf(&sb, "ADMIN_PATH=%s\n", rt.AdminPath)
+	fmt.Fprintf(&sb, "ADMIN_STEALTH=%t\n", rt.AdminStealth)
+	if rt.AppVersion != "" {
+		fmt.Fprintf(&sb, "APP_VERSION=%s\n", rt.AppVersion)
+	}
+	if rt.AppAPKMsgID > 0 {
+		fmt.Fprintf(&sb, "APP_APK_MSG_ID=%d\n", rt.AppAPKMsgID)
+	}
+	if rt.AppAPKURL != "" {
+		fmt.Fprintf(&sb, "APP_APK_URL=%s\n", rt.AppAPKURL)
+	}
 	return sb.String()
+}
+
+// NormalizeAdminPath validates and canonicalizes a custom admin route prefix (e.g. "/ops").
+func NormalizeAdminPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return DefaultAdminPath, nil
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
+	}
+	p = strings.TrimRight(p, "/")
+	if p == "" || p == "/" {
+		return "", errors.New("admin_path cannot be root '/'")
+	}
+	if len(p) > 64 {
+		return "", errors.New("admin_path must be at most 64 characters")
+	}
+	for i, r := range p {
+		if i == 0 {
+			continue
+		}
+		valid := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '-' || r == '_' || r == '/'
+		if !valid {
+			return "", fmt.Errorf("admin_path contains invalid character %q", r)
+		}
+	}
+	lower := strings.ToLower(p)
+	reserved := []string{"/dl", "/stream", "/watch", "/meta", "/api", "/sso", "/health", "/healthz", "/app", "/download", "/admin"}
+	for _, r := range reserved {
+		if lower == r || strings.HasPrefix(lower, r+"/") {
+			return "", fmt.Errorf("admin_path %q is reserved", p)
+		}
+	}
+	return p, nil
 }
 
 func (c *Config) effectiveBotModeLocked() string {

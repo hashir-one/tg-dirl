@@ -147,3 +147,44 @@ func TestAppSessionTokensDomainSeparation(t *testing.T) {
 		t.Fatalf("admin token accepted as app token: %v", err)
 	}
 }
+
+func TestAdminDynamicSSOTokens(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	signer := NewSigner([]byte("sso-secret-key-bytes"))
+	signer.now = func() time.Time { return now }
+
+	t1, err := signer.SignAdminSSO("owner:2139560486", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SignAdminSSO 1 failed: %v", err)
+	}
+	t2, err := signer.SignAdminSSO("owner:2139560486", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SignAdminSSO 2 failed: %v", err)
+	}
+	if t1 == t2 {
+		t.Fatalf("expected distinct random nonces per SignAdminSSO call")
+	}
+
+	sub, nonce, exp, err := signer.VerifyAdminSSO(t1)
+	if err != nil || sub != "owner:2139560486" || len(nonce) != 32 || !exp.Equal(now.Add(5*time.Minute).UTC()) {
+		t.Fatalf("unexpected VerifyAdminSSO result: sub=%q nonce=%q exp=%v err=%v", sub, nonce, exp, err)
+	}
+
+	// One-time SSO tokens must NOT validate directly as admin session cookies or app sessions.
+	if _, err := signer.VerifyAdminSession(t1); err != ErrInvalidToken {
+		t.Fatalf("SSO token accepted directly as session cookie: %v", err)
+	}
+	if _, err := signer.VerifyAppSession(t1); err != ErrInvalidToken {
+		t.Fatalf("SSO token accepted as app session: %v", err)
+	}
+	// Legacy session token must not validate as dynamic SSO token.
+	sessTok, _ := signer.SignAdminSession("owner:2139560486", 5*time.Minute)
+	if _, _, _, err := signer.VerifyAdminSSO(sessTok); err != ErrInvalidToken {
+		t.Fatalf("session cookie token accepted as dynamic SSO: %v", err)
+	}
+
+	now = now.Add(6 * time.Minute)
+	if _, _, _, err := signer.VerifyAdminSSO(t1); err != ErrExpiredToken {
+		t.Fatalf("expected ErrExpiredToken after expiry, got %v", err)
+	}
+}

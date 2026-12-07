@@ -6,4 +6,7 @@ sessions/
 dist/
 *.session.json
 *.exe
+*.jks
+*.keystore
+keystore.properties
 tg-dirl

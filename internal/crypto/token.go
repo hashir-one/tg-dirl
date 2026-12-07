@@ -2,9 +2,11 @@ package crypto
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -20,7 +22,9 @@ const (
 	tokenVersionAdminSession byte = 0x03
 	tokenVersionAppSession   byte = 0x04
 	tokenVersionChannel      byte = 0x05
+	tokenVersionAdminSSO     byte = 0x06
 	macSize                       = 16
+	ssoNonceSize                  = 16
 )
 
 var (
@@ -237,6 +241,64 @@ func (s *Signer) SignAppSession(subject string, ttl time.Duration) (string, erro
 // VerifyAppSession validates a mobile app Bearer token created by SignAppSession.
 func (s *Signer) VerifyAppSession(token string) (string, error) {
 	return s.verifySession(token, tokenVersionAppSession, "tgdirl-app:")
+}
+
+// SignAdminSSO creates a dynamic, single-use HMAC-SHA256 admin SSO token with a random 128-bit nonce.
+func (s *Signer) SignAdminSSO(subject string, ttl time.Duration) (string, error) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" || len(subject) > 128 {
+		return "", fmt.Errorf("invalid session subject")
+	}
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+
+	var nonce [ssoNonceSize]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", fmt.Errorf("generate sso nonce: %w", err)
+	}
+
+	exp := uint64(s.now().Add(ttl).Unix())
+	body := make([]byte, 1+8+ssoNonceSize+len(subject))
+	body[0] = tokenVersionAdminSSO
+	binary.BigEndian.PutUint64(body[1:9], exp)
+	copy(body[9:9+ssoNonceSize], nonce[:])
+	copy(body[9+ssoNonceSize:], subject)
+
+	mac := s.computeMAC(append([]byte("tgdirl-admin-sso:"), body...))
+	full := append(body, mac[:macSize]...)
+	return base64.RawURLEncoding.EncodeToString(full), nil
+}
+
+// VerifyAdminSSO validates a dynamic single-use admin SSO token created by SignAdminSSO,
+// returning (subject, nonceHex, expiresAt, err).
+func (s *Signer) VerifyAdminSSO(token string) (string, string, time.Time, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(token))
+	if err != nil || len(raw) < 1+8+ssoNonceSize+1+macSize {
+		return "", "", time.Time{}, ErrInvalidToken
+	}
+
+	bodyLen := len(raw) - macSize
+	body := raw[:bodyLen]
+	tag := raw[bodyLen:]
+	if body[0] != tokenVersionAdminSSO {
+		return "", "", time.Time{}, ErrInvalidToken
+	}
+
+	expected := s.computeMAC(append([]byte("tgdirl-admin-sso:"), body...))
+	if !hmac.Equal(tag, expected[:macSize]) {
+		return "", "", time.Time{}, ErrInvalidToken
+	}
+
+	expUnix := int64(binary.BigEndian.Uint64(body[1:9]))
+	exp := time.Unix(expUnix, 0).UTC()
+	if s.now().Unix() > expUnix {
+		return "", "", exp, ErrExpiredToken
+	}
+
+	nonceHex := hex.EncodeToString(body[9 : 9+ssoNonceSize])
+	subject := string(body[9+ssoNonceSize:])
+	return subject, nonceHex, exp, nil
 }
 
 // SanitizeFilename returns a safe single-segment filename suitable for HTTP paths

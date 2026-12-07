@@ -44,6 +44,8 @@ type Config struct {
 	AdminPasswordHash      string
 	GeneratedAdminPassword bool
 	InitialAdminPassword   string
+	AdminPath              string
+	AdminStealth           bool
 
 	// AuroraFlix catalog & mobile app configuration
 	TMDBAPIKey             string
@@ -51,6 +53,15 @@ type Config struct {
 	EnableAppSignup        bool
 	DuplicateEditionPolicy string // "keep_best" (default) or "keep_all_versions"
 	AutoDeleteDuplicates   bool
+
+	// AuroraFlix Android app release & APK delivery configuration
+	AppVersion      string
+	AppAPKMsgID     int
+	AppAPKURL       string
+	AppAPKFileName  string
+	AppAPKSize      int64
+	AppAPKSHA256    string
+	AppReleaseNotes string
 
 	// Hot-editable runtime settings (persisted to <DataDir>/settings.json and/or PostgreSQL)
 	LogDropAuthor              bool
@@ -142,11 +153,18 @@ func Load(envFile string) (*Config, error) {
 		DataDir:                    strings.TrimSpace(os.Getenv("DATA_DIR")),
 		AdminUser:                  getEnvDefault("ADMIN_USER", "admin"),
 		AdminPassword:              strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
+		AdminPath:                  strings.TrimSpace(os.Getenv("ADMIN_PATH")),
+		AdminStealth:               getEnvBool("ADMIN_STEALTH", true),
 		TMDBAPIKey:                 strings.TrimSpace(os.Getenv("TMDB_API_KEY")),
 		AppAccessKey:               strings.TrimSpace(os.Getenv("APP_ACCESS_KEY")),
 		EnableAppSignup:            getEnvBool("ENABLE_APP_SIGNUP", true),
 		DuplicateEditionPolicy:     strings.ToLower(getEnvDefault("DUPLICATE_EDITION_POLICY", "keep_best")),
 		AutoDeleteDuplicates:       getEnvBool("AUTO_DELETE_DUPLICATES", false),
+		AppVersion:                 getEnvDefault("APP_VERSION", "1.0.0"),
+		AppAPKMsgID:                getEnvInt("APP_APK_MSG_ID", 0),
+		AppAPKURL:                  strings.TrimSpace(os.Getenv("APP_APK_URL")),
+		AppAPKFileName:             getEnvDefault("APP_APK_FILENAME", "AuroraFlix.apk"),
+		AppReleaseNotes:            strings.TrimSpace(os.Getenv("APP_RELEASE_NOTES")),
 		TGFilePoolSize:             getEnvInt("TG_FILE_POOL_SIZE", 4),
 		StreamPrefetchChunks:       getEnvInt("STREAM_PREFETCH_CHUNKS", 4),
 		MaxInflightChunksPerWorker: getEnvInt64("MAX_INFLIGHT_CHUNKS_PER_WORKER", 16),
@@ -227,6 +245,18 @@ func Load(envFile string) (*Config, error) {
 	}
 	if cfg.DuplicateEditionPolicy != "keep_best" && cfg.DuplicateEditionPolicy != "keep_all_versions" {
 		cfg.DuplicateEditionPolicy = "keep_best"
+	}
+	if cfg.AdminPath == "" {
+		cfg.AdminPath = DefaultAdminPath
+	} else {
+		normAdmin, err := NormalizeAdminPath(cfg.AdminPath)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ADMIN_PATH %q: %w", cfg.AdminPath, err)
+		}
+		cfg.AdminPath = normAdmin
+	}
+	if cfg.AppAPKURL != "" && !strings.HasPrefix(cfg.AppAPKURL, "https://") && !strings.HasPrefix(cfg.AppAPKURL, "http://") {
+		return nil, fmt.Errorf("invalid APP_APK_URL %q: must start with http:// or https://", cfg.AppAPKURL)
 	}
 	if cfg.TGFilePoolSize < 1 {
 		cfg.TGFilePoolSize = 1

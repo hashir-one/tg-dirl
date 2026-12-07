@@ -45,3 +45,54 @@ func TestRenderWatchHTMLVariantsAndEscaping(t *testing.T) {
 		t.Fatalf("archive watch output should not render video external players card")
 	}
 }
+
+func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
+	rendered := RenderHomeHTML(HomeViewData{
+		BrandName:      `Aurora<script>Flix`,
+		StatusText:     "Cluster Online",
+		IsOnline:       true,
+		ServerOrigin:   "https://oracle.hxdev.in",
+		BotUsername:    "AuroraFlixBot",
+		TelegramBotURL: "https://t.me/AuroraFlixBot?start=app",
+		AppVersion:     "1.0.0",
+		APKDownloadURL: "/download/auroraflix.apk",
+		APKSizeText:    "27.2 MB",
+		APKSHA256:      "abc123def4567890fedcba",
+		ReleaseNotes:   `Glossy Gold <img onerror=alert(1)> release`,
+		MoviesCount:    "14,820",
+		SeriesCount:    "3,140",
+		IndexedFiles:   "550,258",
+		HealthyBots:    20,
+		ClusterNodes:   3,
+		Year:           "2026",
+	})
+
+	if strings.Contains(rendered, `<script>Flix`) || strings.Contains(rendered, `<img onerror`) {
+		t.Fatalf("unescaped user input rendered into home HTML")
+	}
+	if strings.Contains(rendered, "/admin") || strings.Contains(rendered, "/ops") || strings.Contains(rendered, "/sso/") {
+		t.Fatalf("public home HTML must never contain admin or SSO paths")
+	}
+	for _, want := range []string{
+		"Download AuroraFlix APK (v1.0.0 &bull; 27.2 MB)",
+		"https://t.me/AuroraFlixBot?start=app",
+		"14,820",
+		"3,140",
+		"550,258",
+		"Across 3 node(s)",
+		"SHA-256: abc123def456...",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in rendered home HTML", want)
+		}
+	}
+
+	adminBytes := AdminHTMLWithBase("/vault-99", "Aurora Ops")
+	adminStr := string(adminBytes)
+	if !strings.Contains(adminStr, `const ADMIN_BASE = "/vault-99";`) {
+		t.Fatalf("expected dynamic ADMIN_BASE injection in admin HTML")
+	}
+	if strings.Contains(adminStr, `'/admin/api/`) || strings.Contains(adminStr, `"/admin/api/`) {
+		t.Fatalf("hardcoded /admin/api path remained in admin HTML")
+	}
+}

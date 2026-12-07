@@ -1263,3 +1263,27 @@ func (s *Store) SetAppUserDisabled(ctx context.Context, username string, disable
 	}
 	return tag.RowsAffected() > 0, nil
 }
+
+// CatalogPublicStats holds privacy-safe aggregate counts for the AuroraFlix landing page.
+type CatalogPublicStats struct {
+	Movies       int64 `json:"movies"`
+	Series       int64 `json:"series"`
+	TotalTitles  int64 `json:"total_titles"`
+	IndexedFiles int64 `json:"indexed_files"`
+}
+
+// GetCatalogPublicStats returns aggregate active catalog counts (movies, series, indexed files).
+func (s *Store) GetCatalogPublicStats(ctx context.Context) (CatalogPublicStats, error) {
+	var out CatalogPublicStats
+	if s == nil || s.pool == nil {
+		return out, nil
+	}
+	err := s.pool.QueryRow(ctx, `
+SELECT
+	COALESCE(COUNT(*) FILTER (WHERE active_file_count > 0 AND media_type = 'movie'), 0),
+	COALESCE(COUNT(*) FILTER (WHERE active_file_count > 0 AND media_type = 'series'), 0),
+	COALESCE(COUNT(*) FILTER (WHERE active_file_count > 0), 0),
+	COALESCE(SUM(active_file_count) FILTER (WHERE active_file_count > 0), 0)
+FROM tg_catalog_titles`).Scan(&out.Movies, &out.Series, &out.TotalTitles, &out.IndexedFiles)
+	return out, err
+}
