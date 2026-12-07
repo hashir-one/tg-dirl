@@ -560,7 +560,8 @@ func TestMetalinkV3V4AndSplitMode(t *testing.T) {
 }
 
 type fakePublicCatalogProvider struct {
-	stats db.CatalogPublicStats
+	stats   db.CatalogPublicStats
+	updates []db.CatalogPublicUpdate
 }
 
 func (f fakePublicCatalogProvider) Home(context.Context, string) (*db.CatalogHomeData, error) {
@@ -601,6 +602,9 @@ func (f fakePublicCatalogProvider) StartSourceSync(int64) error                 
 func (f fakePublicCatalogProvider) PauseSourceSync(int64) error                      { return nil }
 func (f fakePublicCatalogProvider) PublicStats(context.Context) (db.CatalogPublicStats, error) {
 	return f.stats, nil
+}
+func (f fakePublicCatalogProvider) PublicUpdates(context.Context, int) ([]db.CatalogPublicUpdate, error) {
+	return f.updates, nil
 }
 
 type fakeAPKPub struct {
@@ -733,6 +737,9 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 	srv.AttachAdmin(nil, &fakeAdminPool{}, nil, nil)
 	srv.AttachCatalog(fakePublicCatalogProvider{
 		stats: db.CatalogPublicStats{Movies: 14820, Series: 3140, TotalTitles: 17960, IndexedFiles: 550258},
+		updates: []db.CatalogPublicUpdate{
+			{Title: "Interstellar", MediaType: "movie", Year: 2014, QualityLabel: "2160p", PosterURL: "https://image.tmdb.org/t/p/w342/i.jpg", UpdatedAt: time.Now().Add(-4 * time.Minute)},
+		},
 	})
 	srv.AttachBotUsernameFn(func() string { return "AuroraFlixTestBot" })
 	srv.AttachAPKPublisher(&fakeAPKPub{msgID: 9012})
@@ -791,10 +798,21 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 	if strings.Contains(htmlStr, "/admin") || strings.Contains(htmlStr, "/ops") || strings.Contains(htmlStr, "/sso") {
 		t.Fatalf("public homepage leaked admin/SSO route!")
 	}
-	for _, want := range []string{"14,820", "3,140", "550,258", "https://t.me/AuroraFlixTestBot?start=app", "/download/auroraflix.apk", "v1.0.5"} {
+	for _, want := range []string{"14,820", "3,140", "550,258", "Interstellar", "2160p", "https://t.me/AuroraFlixTestBot?start=app", "/download/auroraflix.apk", "v1.0.5"} {
 		if !strings.Contains(htmlStr, want) {
 			t.Fatalf("expected %q in public landing HTML", want)
 		}
+	}
+
+	// Verify /api/public/updates returns safe JSON telemetry + recent updates list.
+	updRes, err := ts.Client().Get(ts.URL + "/api/public/updates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updRaw, _ := io.ReadAll(updRes.Body)
+	_ = updRes.Body.Close()
+	if updRes.StatusCode != http.StatusOK || !strings.Contains(string(updRaw), `"Interstellar"`) || !strings.Contains(string(updRaw), `"indexed_files":550258`) {
+		t.Fatalf("unexpected /api/public/updates response: status=%d body=%s", updRes.StatusCode, string(updRaw))
 	}
 
 	// Download APK endpoint supports full file + HTTP 206 Partial Content + Android MIME type.

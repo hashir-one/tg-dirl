@@ -91,9 +91,12 @@ type Service struct {
 	tmdbWake      chan struct{}
 	thumbPruneAt  atomic.Int64
 
-	pubStatsMu    sync.Mutex
-	pubStatsCache db.CatalogPublicStats
-	pubStatsExp   time.Time
+	pubStatsMu      sync.Mutex
+	pubStatsCache   db.CatalogPublicStats
+	pubStatsExp     time.Time
+	pubUpdatesMu    sync.Mutex
+	pubUpdatesCache []db.CatalogPublicUpdate
+	pubUpdatesExp   time.Time
 }
 
 // NewService constructs a catalog Service wired to PostgreSQL, Telegram Pool, and disk thumbnail cache.
@@ -886,4 +889,41 @@ func (s *Service) PublicStats(ctx context.Context) (db.CatalogPublicStats, error
 	s.pubStatsExp = time.Now().Add(60 * time.Second)
 	s.pubStatsMu.Unlock()
 	return stats, nil
+}
+
+type publicUpdatesBackend interface {
+	GetCatalogRecentUpdates(ctx context.Context, limit int) ([]db.CatalogPublicUpdate, error)
+}
+
+// PublicUpdates returns cached (30s TTL) recently indexed title updates for the homepage showcase.
+func (s *Service) PublicUpdates(ctx context.Context, limit int) ([]db.CatalogPublicUpdate, error) {
+	if s == nil {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 24 {
+		limit = 12
+	}
+	now := time.Now()
+	s.pubUpdatesMu.Lock()
+	if !s.pubUpdatesExp.IsZero() && now.Before(s.pubUpdatesExp) && len(s.pubUpdatesCache) > 0 {
+		out := make([]db.CatalogPublicUpdate, min(limit, len(s.pubUpdatesCache)))
+		copy(out, s.pubUpdatesCache[:len(out)])
+		s.pubUpdatesMu.Unlock()
+		return out, nil
+	}
+	s.pubUpdatesMu.Unlock()
+
+	backend, ok := s.db.(publicUpdatesBackend)
+	if !ok {
+		return nil, nil
+	}
+	updates, err := backend.GetCatalogRecentUpdates(ctx, limit)
+	if err != nil {
+		return updates, err
+	}
+	s.pubUpdatesMu.Lock()
+	s.pubUpdatesCache = updates
+	s.pubUpdatesExp = time.Now().Add(30 * time.Second)
+	s.pubUpdatesMu.Unlock()
+	return updates, nil
 }

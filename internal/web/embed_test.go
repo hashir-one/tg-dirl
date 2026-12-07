@@ -62,9 +62,22 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		MoviesCount:    "14,820",
 		SeriesCount:    "3,140",
 		IndexedFiles:   "550,258",
+		RawMovies:      14820,
+		RawSeries:      3140,
+		RawFiles:       550258,
 		HealthyBots:    20,
 		ClusterNodes:   3,
 		Year:           "2026",
+		Updates: []PublicIndexItem{
+			{
+				Title:        "Dune: Part Two",
+				MediaType:    "movie",
+				Year:         2024,
+				QualityLabel: "2160p HDR",
+				PosterURL:    "https://image.tmdb.org/t/p/w342/poster.jpg",
+				TimeAgo:      "3m ago",
+			},
+		},
 	})
 
 	if strings.Contains(rendered, `<script>Flix`) || strings.Contains(rendered, `<img onerror`) {
@@ -74,13 +87,18 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		t.Fatalf("public home HTML must never contain admin or SSO paths")
 	}
 	for _, want := range []string{
-		"Download AuroraFlix APK (v1.0.0 &bull; 27.2 MB)",
+		"Download AuroraFlix APK",
+		"v1.0.0 &bull; 27.2 MB",
 		"https://t.me/AuroraFlixBot?start=app",
 		"14,820",
 		"3,140",
 		"550,258",
-		"Across 3 node(s)",
+		"Dune: Part Two",
+		"2160p HDR",
+		"3m ago",
 		"SHA-256: abc123def456...",
+		"goldSweep",
+		"glass-panel",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)

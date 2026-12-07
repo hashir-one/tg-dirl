@@ -1287,3 +1287,54 @@ SELECT
 FROM tg_catalog_titles`).Scan(&out.Movies, &out.Series, &out.TotalTitles, &out.IndexedFiles)
 	return out, err
 }
+
+// CatalogPublicUpdate holds safe metadata for one recently indexed catalog title on the public website.
+type CatalogPublicUpdate struct {
+	Title        string    `json:"title"`
+	MediaType    string    `json:"media_type"`
+	Year         int       `json:"year"`
+	Rating       float64   `json:"rating,omitempty"`
+	QualityLabel string    `json:"quality_label,omitempty"`
+	PosterURL    string    `json:"poster_url,omitempty"`
+	BackdropURL  string    `json:"backdrop_url,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func sanitizePublicTMDBURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if strings.HasPrefix(u, "https://image.tmdb.org/") {
+		return u
+	}
+	return ""
+}
+
+// GetCatalogRecentUpdates returns the most recently indexed titles (without file IDs or stream tokens).
+func (s *Store) GetCatalogRecentUpdates(ctx context.Context, limit int) ([]CatalogPublicUpdate, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 24 {
+		limit = 12
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT title, media_type, year, rating, best_quality_label, poster_url, backdrop_url, updated_at
+FROM tg_catalog_titles
+WHERE active_file_count > 0
+ORDER BY updated_at DESC, id DESC
+LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]CatalogPublicUpdate, 0, limit)
+	for rows.Next() {
+		var u CatalogPublicUpdate
+		if sErr := rows.Scan(&u.Title, &u.MediaType, &u.Year, &u.Rating, &u.QualityLabel, &u.PosterURL, &u.BackdropURL, &u.UpdatedAt); sErr == nil {
+			u.PosterURL = sanitizePublicTMDBURL(u.PosterURL)
+			u.BackdropURL = sanitizePublicTMDBURL(u.BackdropURL)
+			out = append(out, u)
+		}
+	}
+	return out, rows.Err()
+}

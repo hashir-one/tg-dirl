@@ -133,6 +133,7 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /download/auroraflix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /download/app", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
+	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
 
 	// Relocated & dynamically prefix-dispatched Admin Panel (legacy /admin returns 404).
 	adminMux := http.NewServeMux()
@@ -299,32 +300,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		var stats db.CatalogPublicStats
-		if sp, ok := s.catalog.(interface {
-			PublicStats(context.Context) (db.CatalogPublicStats, error)
-		}); ok {
-			if st, err := sp.PublicStats(r.Context()); err == nil {
-				stats = st
-			}
-		}
-
-		healthyBots := 0
-		if s.adminPool != nil {
-			for _, snap := range s.adminPool.Snapshots() {
-				if snap.Healthy {
-					healthyBots++
-				}
-			}
-		}
-		clusterNodes := 1
-		if s.nodes != nil {
-			for _, rn := range s.nodes.Statuses() {
-				if rn.Healthy {
-					clusterNodes++
-					healthyBots += rn.BotWorkers
-				}
-			}
-		}
+		stats, pubItems, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context())
 
 		pageHTML := web.RenderHomeHTML(web.HomeViewData{
 			BrandName:       s.cfg.GetBrandName(),
@@ -342,9 +318,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			MoviesCount:     formatIntWithCommas(stats.Movies),
 			SeriesCount:     formatIntWithCommas(stats.Series),
 			IndexedFiles:    formatIntWithCommas(stats.IndexedFiles),
+			RawMovies:       stats.Movies,
+			RawSeries:       stats.Series,
+			RawFiles:        stats.IndexedFiles,
 			HealthyBots:     healthyBots,
 			ClusterNodes:    clusterNodes,
 			Year:            time.Now().UTC().Format("2006"),
+			Updates:         pubItems,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -357,6 +337,75 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"service": "tg-dirl",
 		"ready":   ready,
+	})
+}
+
+func (s *Server) gatherPublicSnapshot(ctx context.Context) (db.CatalogPublicStats, []web.PublicIndexItem, int, int) {
+	var stats db.CatalogPublicStats
+	if sp, ok := s.catalog.(interface {
+		PublicStats(context.Context) (db.CatalogPublicStats, error)
+	}); ok {
+		if st, err := sp.PublicStats(ctx); err == nil {
+			stats = st
+		}
+	}
+
+	var items []web.PublicIndexItem
+	if up, ok := s.catalog.(interface {
+		PublicUpdates(context.Context, int) ([]db.CatalogPublicUpdate, error)
+	}); ok {
+		if list, err := up.PublicUpdates(ctx, 12); err == nil && len(list) > 0 {
+			now := time.Now().UTC()
+			items = make([]web.PublicIndexItem, 0, len(list))
+			for _, u := range list {
+				items = append(items, web.PublicIndexItem{
+					Title:        u.Title,
+					MediaType:    u.MediaType,
+					Year:         u.Year,
+					Rating:       u.Rating,
+					QualityLabel: u.QualityLabel,
+					PosterURL:    u.PosterURL,
+					BackdropURL:  u.BackdropURL,
+					TimeAgo:      web.FormatRelativeTime(u.UpdatedAt, now),
+				})
+			}
+		}
+	}
+
+	healthyBots := 0
+	if s.adminPool != nil {
+		for _, snap := range s.adminPool.Snapshots() {
+			if snap.Healthy {
+				healthyBots++
+			}
+		}
+	}
+	clusterNodes := 1
+	if s.nodes != nil {
+		for _, rn := range s.nodes.Statuses() {
+			if rn.Healthy {
+				clusterNodes++
+				healthyBots += rn.BotWorkers
+			}
+		}
+	}
+	return stats, items, healthyBots, clusterNodes
+}
+
+func (s *Server) handlePublicUpdates(w http.ResponseWriter, r *http.Request) {
+	stats, items, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context())
+	if items == nil {
+		items = []web.PublicIndexItem{}
+	}
+	w.Header().Set("Cache-Control", "public, max-age=15")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"movies":        stats.Movies,
+		"series":        stats.Series,
+		"total_titles":  stats.TotalTitles,
+		"indexed_files": stats.IndexedFiles,
+		"healthy_bots":  healthyBots,
+		"cluster_nodes": clusterNodes,
+		"updates":       items,
 	})
 }
 

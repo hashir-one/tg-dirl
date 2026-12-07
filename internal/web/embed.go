@@ -3,8 +3,10 @@ package web
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"html"
 	"strings"
+	"time"
 )
 
 //go:embed watch.html
@@ -35,6 +37,18 @@ func AdminHTMLWithBase(adminPath, brandName string) []byte {
 	return []byte(replacer.Replace(string(adminHTML)))
 }
 
+// PublicIndexItem describes one sanitized recently indexed movie or series for the homepage feed.
+type PublicIndexItem struct {
+	Title        string  `json:"title"`
+	MediaType    string  `json:"media_type"`
+	Year         int     `json:"year,omitempty"`
+	Rating       float64 `json:"rating,omitempty"`
+	QualityLabel string  `json:"quality_label,omitempty"`
+	PosterURL    string  `json:"poster_url,omitempty"`
+	BackdropURL  string  `json:"backdrop_url,omitempty"`
+	TimeAgo      string  `json:"time_ago"`
+}
+
 // HomeViewData holds sanitized values rendered into GET / on AuroraFlix.
 type HomeViewData struct {
 	BrandName       string
@@ -52,12 +66,38 @@ type HomeViewData struct {
 	MoviesCount     string
 	SeriesCount     string
 	IndexedFiles    string
+	RawMovies       int64
+	RawSeries       int64
+	RawFiles        int64
 	HealthyBots     int
 	ClusterNodes    int
 	Year            string
+	Updates         []PublicIndexItem
 }
 
-// RenderHomeHTML renders the Obsidian & Glossy Gold AuroraFlix showcase & APK download site.
+// FormatRelativeTime returns a compact human-readable relative age like "4m ago".
+func FormatRelativeTime(t, now time.Time) string {
+	if t.IsZero() {
+		return "live"
+	}
+	d := now.Sub(t)
+	if d < time.Minute {
+		return "just now"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	days := int(d.Hours() / 24)
+	if days == 1 {
+		return "1d ago"
+	}
+	return fmt.Sprintf("%dd ago", days)
+}
+
+// RenderHomeHTML renders the smoked-glass Obsidian & Gold AuroraFlix homepage.
 func RenderHomeHTML(d HomeViewData) string {
 	displayBrand := strings.TrimSpace(d.BrandName)
 	if displayBrand == "" || strings.EqualFold(displayBrand, "tg-dirl") {
@@ -102,34 +142,39 @@ func RenderHomeHTML(d HomeViewData) string {
 		nodes = 1
 	}
 
-	dlIcon := `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`
+	dlAnimIcon := `<span class="dl-arrow-anim" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="arrow-head"><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></g></svg></span>`
+	dlSmallIcon := `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`
 	tgIcon := `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.94 3.46a1.1 1.1 0 0 0-1.15-.16L2.46 10.67a1.08 1.08 0 0 0 .06 2.02l4.7 1.56 1.8 5.75a1.05 1.05 0 0 0 1.76.43l2.63-2.6 4.74 3.5a1.1 1.1 0 0 0 1.73-.66l2.6-16.1a1.1 1.1 0 0 0-.54-1.11zM9.2 13.73l8.67-5.58-6.98 6.64-.31 3.1-1.38-4.16z"/></svg>`
 
-	headerDLBtn := `<a class="btn btn-gold btn-sm btn-disabled" href="#install">APK Pending</a>`
-	heroDLBtn := `<span class="btn btn-gold btn-disabled">` + dlIcon + `<span>APK Upload Pending</span></span>`
+	headerDLBtn := `<a class="btn-dl-hero btn-dl-compact btn-disabled" href="#updates">Pending</a>`
+	heroDLBtn := `<span class="btn-dl-hero btn-disabled">` + dlAnimIcon + `<span>APK Pending</span></span>`
+	modalDLBtn := ""
 	if strings.TrimSpace(d.APKDownloadURL) != "" {
 		safeDL := html.EscapeString(d.APKDownloadURL)
-		headerDLBtn = `<a class="btn btn-gold btn-sm" href="` + safeDL + `">` + dlIcon + `<span>Download APK</span></a>`
-		sizeSuffix := ""
+		headerDLBtn = `<a class="btn-dl-hero btn-dl-compact" href="` + safeDL + `">` + dlSmallIcon + `<span>Download</span></a>`
+		metaSpan := `<span class="btn-dl-meta">v` + safeVer + `</span>`
 		if strings.TrimSpace(d.APKSizeText) != "" {
-			sizeSuffix = " &bull; " + html.EscapeString(d.APKSizeText)
+			metaSpan = `<span class="btn-dl-meta">v` + safeVer + ` &bull; ` + html.EscapeString(d.APKSizeText) + `</span>`
 		}
-		heroDLBtn = `<a class="btn btn-gold" href="` + safeDL + `">` + dlIcon + `<span>Download AuroraFlix APK (v` + safeVer + sizeSuffix + `)</span></a>`
+		heroDLBtn = `<a class="btn-dl-hero" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraFlix APK</span>` + metaSpan + `</a>`
+		modalDLBtn = `<a class="btn-dl-hero" style="justify-content:center;" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraFlix APK</span></a>`
 	}
 
-	heroTGBtn := `<a class="btn" href="#install">` + tgIcon + `<span>Send /app in Telegram</span></a>`
+	heroTGBtn := `<a class="btn-glass" href="#system">` + tgIcon + `<span>Use /app in Telegram</span></a>`
+	modalTGBtn := `<span class="util-chip">Send /app in Telegram bot</span>`
 	if strings.TrimSpace(d.TelegramBotURL) != "" {
 		safeTG := html.EscapeString(d.TelegramBotURL)
 		label := "Get APK via Telegram"
 		if strings.TrimSpace(d.BotUsername) != "" {
 			label = "Get via @" + html.EscapeString(d.BotUsername)
 		}
-		heroTGBtn = `<a class="btn" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
+		heroTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
+		modalTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
 	}
 
 	apkSizeChip := ""
 	if strings.TrimSpace(d.APKSizeText) != "" {
-		apkSizeChip = `<span class="chip">Size: ` + html.EscapeString(d.APKSizeText) + `</span>`
+		apkSizeChip = `<span class="util-chip">Size: ` + html.EscapeString(d.APKSizeText) + `</span>`
 	}
 	apkSHAChip := ""
 	if sha := strings.TrimSpace(d.APKSHA256); sha != "" {
@@ -137,22 +182,113 @@ func RenderHomeHTML(d HomeViewData) string {
 		if len(shortSHA) > 12 {
 			shortSHA = shortSHA[:12] + "..."
 		}
-		apkSHAChip = `<button type="button" class="chip chip-btn" id="copyShaBtn" title="Copy full SHA-256 checksum">SHA-256: ` + html.EscapeString(shortSHA) + `</button>`
+		apkSHAChip = `<button type="button" class="util-chip" id="copyShaBtn" title="Copy full SHA-256 checksum">SHA-256: ` + html.EscapeString(shortSHA) + `</button>`
 	}
 
 	releaseNotesHTML := ""
 	if notes := strings.TrimSpace(d.ReleaseNotes); notes != "" {
-		releaseNotesHTML = `<div class="release-note"><strong>What's new in v` + safeVer + `:</strong> ` + html.EscapeString(notes) + `</div>`
+		releaseNotesHTML = `<div class="release-bar"><strong>v` + safeVer + ` Release:</strong> ` + html.EscapeString(notes) + `</div>`
 	}
 
-	clusterBadge := "Live Cluster"
-	if bots > 0 {
-		clusterBadge = html.EscapeString(strings.ReplaceAll(strings.TrimSpace(
-			strings.Join([]string{strconvItoa(bots), "Bots Live"}, " ")), "  ", " "))
+	// Pick spotlight from the newest update with backdrop/poster artwork, or newest item overall.
+	spotArtHTML := ""
+	spotTitle := safeBrand + " Catalog Engine"
+	spotMeta := "Live multi-channel archive sync active"
+	if len(d.Updates) > 0 {
+		spot := d.Updates[0]
+		for _, cand := range d.Updates {
+			if cand.BackdropURL != "" || cand.PosterURL != "" {
+				spot = cand
+				break
+			}
+		}
+		art := spot.BackdropURL
+		if art == "" {
+			art = spot.PosterURL
+		}
+		if art != "" {
+			spotArtHTML = `<img class="spotlight-bg" src="` + html.EscapeString(art) + `" alt="` + html.EscapeString(spot.Title) + `">`
+		}
+		spotTitle = html.EscapeString(spot.Title)
+		var parts []string
+		if spot.MediaType == "series" {
+			parts = append(parts, "TV Series")
+		} else {
+			parts = append(parts, "Movie")
+		}
+		if spot.Year > 0 {
+			parts = append(parts, strconvItoa(spot.Year))
+		}
+		if spot.QualityLabel != "" {
+			parts = append(parts, spot.QualityLabel)
+		}
+		if spot.TimeAgo != "" {
+			parts = append(parts, "Indexed "+spot.TimeAgo)
+		}
+		spotMeta = html.EscapeString(strings.Join(parts, " • "))
+	}
+
+	// Render SSR initial poster cards + compact feed rows for zero-flash first paint.
+	var cardsSB, rowsSB strings.Builder
+	for i, item := range d.Updates {
+		delay := i * 38
+		if delay > 380 {
+			delay = 380
+		}
+		typeLbl := "Movie"
+		if item.MediaType == "series" {
+			typeLbl = "Series"
+		}
+		artHTML := `<div class="poster-fallback">` + html.EscapeString(monogram2(item.Title)) + `</div>`
+		if item.PosterURL != "" {
+			artHTML = `<img class="poster-img" loading="lazy" alt="` + html.EscapeString(item.Title) + `" src="` + html.EscapeString(item.PosterURL) + `">`
+		}
+		qBadge := ""
+		if item.QualityLabel != "" {
+			qBadge = `<span class="p-pill gold">` + html.EscapeString(item.QualityLabel) + `</span>`
+		}
+		yrTxt := ""
+		if item.Year > 0 {
+			yrTxt = strconvItoa(item.Year)
+		}
+		fmt.Fprintf(&cardsSB,
+			`<article class="poster-card" style="animation-delay:%dms">%s<div class="poster-scrim"></div><div class="poster-top"><span class="p-pill">%s</span>%s</div><div class="poster-foot"><div class="poster-title">%s</div><div class="poster-sub"><span>%s</span><span class="poster-time">%s</span></div></div></article>`,
+			delay,
+			artHTML,
+			typeLbl,
+			qBadge,
+			html.EscapeString(item.Title),
+			html.EscapeString(yrTxt),
+			html.EscapeString(item.TimeAgo),
+		)
+		if i < 6 {
+			dispTitle := item.Title
+			if item.Year > 0 {
+				dispTitle = fmt.Sprintf("%s (%d)", item.Title, item.Year)
+			}
+			qSpan := ""
+			if item.QualityLabel != "" {
+				qSpan = `<span class="feed-q">` + html.EscapeString(item.QualityLabel) + `</span>`
+			}
+			fmt.Fprintf(&rowsSB,
+				`<div class="feed-row"><div class="feed-left"><span class="pulse-dot" style="width:6px;height:6px;flex-shrink:0;"></span><span class="feed-name">%s</span></div><div class="feed-right">%s<span>%s</span></div></div>`,
+				html.EscapeString(dispTitle),
+				qSpan,
+				html.EscapeString(item.TimeAgo),
+			)
+		}
+	}
+	if len(d.Updates) == 0 {
+		cardsSB.WriteString(`<div class="glass-panel" style="grid-column:1/-1;padding:24px;text-align:center;color:var(--muted);font-size:0.9rem;">Catalog index syncing — latest additions will appear here automatically.</div>`)
 	}
 
 	jsOrigin, _ := json.Marshal(d.ServerOrigin)
 	jsSHA, _ := json.Marshal(strings.TrimSpace(d.APKSHA256))
+	updatesSlice := d.Updates
+	if updatesSlice == nil {
+		updatesSlice = []PublicIndexItem{}
+	}
+	jsUpdates, _ := json.Marshal(updatesSlice)
 
 	replacer := strings.NewReplacer(
 		"__TITLE_BRAND__", safeBrand,
@@ -162,22 +298,43 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__HEADER_DL_BTN__", headerDLBtn,
 		"__HERO_DL_BTN__", heroDLBtn,
 		"__HERO_TG_BTN__", heroTGBtn,
+		"__MODAL_CTAS_HTML__", modalDLBtn+modalTGBtn,
 		"__APP_VERSION__", safeVer,
 		"__APK_SIZE_CHIP__", apkSizeChip,
 		"__APK_SHA_CHIP__", apkSHAChip,
 		"__SERVER_ORIGIN__", safeOrigin,
 		"__RELEASE_NOTES_HTML__", releaseNotesHTML,
-		"__CLUSTER_BADGE__", clusterBadge,
+		"__SPOTLIGHT_ART_HTML__", spotArtHTML,
+		"__SPOT_TITLE__", spotTitle,
+		"__SPOT_META__", spotMeta,
 		"__STAT_MOVIES__", movies,
 		"__STAT_SERIES__", series,
 		"__STAT_FILES__", files,
+		"__RAW_MOVIES__", fmt.Sprintf("%d", d.RawMovies),
+		"__RAW_SERIES__", fmt.Sprintf("%d", d.RawSeries),
+		"__RAW_FILES__", fmt.Sprintf("%d", d.RawFiles),
 		"__STAT_BOTS__", strconvItoa(bots),
 		"__STAT_NODES__", strconvItoa(nodes),
+		"__INITIAL_UPDATES_CARDS__", cardsSB.String(),
+		"__INITIAL_FEED_ROWS__", rowsSB.String(),
 		"__YEAR__", year,
 		"__JS_SERVER_ORIGIN__", string(jsOrigin),
 		"__JS_APK_SHA256__", string(jsSHA),
+		"__JS_INITIAL_UPDATES__", string(jsUpdates),
 	)
 	return replacer.Replace(homeTemplateHTML)
+}
+
+func monogram2(title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return "AF"
+	}
+	runes := []rune(strings.ToUpper(t))
+	if len(runes) >= 2 {
+		return string(runes[:2])
+	}
+	return string(runes)
 }
 
 func strconvItoa(v int) string {
