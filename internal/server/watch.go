@@ -54,11 +54,13 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	downloadURL := fmt.Sprintf("%s/dl/%s/%s", baseURL, token, escapedName)
 
 	isVideo, isAudio, isImage, videoType := classifyMediaForPlayer(meta.FileName, meta.MimeType)
-	tier := "Multi-Bot Pool (0-4 GB)"
+	tier := s.watchEngineLabel()
+	ext := strings.ToUpper(strings.TrimPrefix(path.Ext(meta.FileName), "."))
 
 	rendered := web.RenderWatchHTML(web.WatchViewData{
 		BrandName:       s.cfg.GetBrandName(),
 		FileName:        meta.FileName,
+		FileExt:         ext,
 		FormattedSize:   formatHumanBytes(meta.Size),
 		MimeType:        meta.MimeType,
 		EngineTier:      tier,
@@ -74,6 +76,50 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(rendered))
+}
+
+func (s *Server) watchEngineLabel() string {
+	localBots := 0
+	if s.adminPool != nil {
+		for _, snap := range s.adminPool.Snapshots() {
+			if snap.Healthy {
+				localBots++
+			}
+		}
+	}
+	var remoteOnline, remoteBots int
+	if s.nodes != nil {
+		for _, rn := range s.nodes.Statuses() {
+			if rn.Healthy {
+				remoteOnline++
+				if rn.BotWorkers > 0 {
+					remoteBots += rn.BotWorkers
+				} else {
+					remoteBots++
+				}
+			}
+		}
+	}
+	mode := s.cfg.GetWorkerRoutingMode()
+	includeSelf := s.cfg.GetWorkerIncludeSelf()
+	if remoteOnline > 0 && mode != "off" {
+		nodeWord := "nodes"
+		if remoteOnline == 1 {
+			nodeWord = "node"
+		}
+		if !includeSelf && (mode == "split" || mode == "redirect") {
+			return fmt.Sprintf("Cluster Pool (%d worker bots • %d %s, 0-4 GB)", remoteBots, remoteOnline, nodeWord)
+		}
+		total := localBots + remoteBots
+		if total < 1 {
+			total = 1
+		}
+		return fmt.Sprintf("Cluster Pool (%d bots • %d %s, 0-4 GB)", total, remoteOnline, nodeWord)
+	}
+	if localBots > 1 {
+		return fmt.Sprintf("Multi-Bot Pool (%d bots, 0-4 GB)", localBots)
+	}
+	return "Multi-Bot Pool (0-4 GB)"
 }
 
 func (s *Server) requestBaseURL(r *http.Request) string {

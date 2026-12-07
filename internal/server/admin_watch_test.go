@@ -53,6 +53,7 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 		BaseURL:              "https://example.test",
 		BrandName:            "TestStream",
 		EnableWatchPlayer:    true,
+		WorkerRoutingMode:    "split",
 		MaxConcurrentStreams: 10,
 		MaxStreamsPerIP:      10,
 	}
@@ -65,8 +66,22 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 		ModTime:  time.Now().UTC(),
 	}
 
+	wNode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_workers":9,"active_streams":0}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer wNode.Close()
+
+	nodes := state.NewNodePool(cfg.GetBaseURL, []string{wNode.URL})
+	nodes.ProbeAll(context.Background())
+
 	fs := &fakeRangeStreamer{payload: payload}
 	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: meta}, fs, func() bool { return true })
+	srv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -86,6 +101,11 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 	}
 	if !strings.Contains(body, "https://example.test/stream/"+tok) || !strings.Contains(body, "https://example.test/dl/"+tok) {
 		t.Fatalf("expected absolute stream and download links in /watch output")
+	}
+	for _, want := range []string{`data:image/svg+xml`, `pill-ext">MKV<`, `Cluster Pool (9 worker bots`, `VLC Player`, `MX Player Pro`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in redesigned /watch output", want)
+		}
 	}
 	// /watch must never invoke MTProto chunk streaming directly.
 	if fs.calls.Load() != 0 {
