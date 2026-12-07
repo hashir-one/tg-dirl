@@ -1,16 +1,12 @@
 package server
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
 
-	tgcrypto "tg-dirl/internal/crypto"
-	tginternal "tg-dirl/internal/tg"
 	"tg-dirl/internal/web"
 )
 
@@ -21,26 +17,12 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token := r.PathValue("token")
-	msgID, err := s.signer.Verify(token)
-	if err != nil {
-		if errors.Is(err, tgcrypto.ErrExpiredToken) {
-			writeNoStoreError(w, "Watch link has expired.", http.StatusGone)
-			return
-		}
-		writeNoStoreError(w, "Invalid watch link.", http.StatusForbidden)
+	meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Watch link has expired.", "Invalid watch link.")
+	if status != 0 {
+		writeNoStoreError(w, errMsg, status)
 		return
 	}
-
-	meta, err := s.metaLookup.Get(r.Context(), msgID)
-	if err != nil {
-		if errors.Is(err, tginternal.ErrMessageNotFound) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
-			writeNoStoreError(w, "File not found or deleted.", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, context.Canceled) {
-			return
-		}
-		writeNoStoreError(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
+	if meta == nil {
 		return
 	}
 

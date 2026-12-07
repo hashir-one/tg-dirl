@@ -148,7 +148,233 @@ CREATE TABLE IF NOT EXISTS tg_daily_stats (
 	files_created BIGINT NOT NULL DEFAULT 0,
 	bytes_created BIGINT NOT NULL DEFAULT 0,
 	bytes_streamed BIGINT NOT NULL DEFAULT 0
-);`
+);
+
+CREATE TABLE IF NOT EXISTS tg_catalog_titles (
+	id BIGSERIAL PRIMARY KEY,
+	canonical_key TEXT UNIQUE NOT NULL,
+	media_type TEXT NOT NULL DEFAULT 'movie',
+	title TEXT NOT NULL,
+	normalized_name TEXT NOT NULL DEFAULT '',
+	original_title TEXT NOT NULL DEFAULT '',
+	year INT NOT NULL DEFAULT 0,
+	overview TEXT NOT NULL DEFAULT '',
+	rating DOUBLE PRECISION NOT NULL DEFAULT 0,
+	genres TEXT NOT NULL DEFAULT '',
+	tmdb_id BIGINT NOT NULL DEFAULT 0,
+	poster_url TEXT NOT NULL DEFAULT '',
+	backdrop_url TEXT NOT NULL DEFAULT '',
+	thumb_msg_id INT NOT NULL DEFAULT 0,
+	runtime_sec INT NOT NULL DEFAULT 0,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_updated ON tg_catalog_titles (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_tmdb ON tg_catalog_titles (tmdb_id) WHERE tmdb_id > 0;
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_type ON tg_catalog_titles (media_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_norm ON tg_catalog_titles (media_type, normalized_name, year);
+
+CREATE TABLE IF NOT EXISTS tg_catalog_files (
+	msg_id INT PRIMARY KEY,
+	tg_doc_id BIGINT UNIQUE NOT NULL,
+	title_id BIGINT NOT NULL REFERENCES tg_catalog_titles(id) ON DELETE CASCADE,
+	file_name TEXT NOT NULL,
+	size BIGINT NOT NULL,
+	mime_type TEXT NOT NULL DEFAULT '',
+	duration_sec INT NOT NULL DEFAULT 0,
+	width INT NOT NULL DEFAULT 0,
+	height INT NOT NULL DEFAULT 0,
+	resolution TEXT NOT NULL DEFAULT 'other',
+	quality_label TEXT NOT NULL DEFAULT '',
+	quality_score INT NOT NULL DEFAULT 0,
+	is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+	is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
+	season INT NOT NULL DEFAULT 0,
+	episode INT NOT NULL DEFAULT 0,
+	grouped_id BIGINT NOT NULL DEFAULT 0,
+	has_tg_thumb BOOLEAN NOT NULL DEFAULT FALSE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_files_title ON tg_catalog_files (title_id, season, episode, quality_score DESC);
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_files_edition ON tg_catalog_files (title_id, season, episode, resolution) WHERE NOT is_hidden AND NOT is_sample;
+
+CREATE TABLE IF NOT EXISTS tg_watch_progress (
+	user_key TEXT NOT NULL,
+	title_id BIGINT NOT NULL REFERENCES tg_catalog_titles(id) ON DELETE CASCADE,
+	msg_id INT NOT NULL,
+	position_ms BIGINT NOT NULL DEFAULT 0,
+	duration_ms BIGINT NOT NULL DEFAULT 0,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, title_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_watch_progress_updated ON tg_watch_progress (user_key, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_app_users (
+	id BIGSERIAL PRIMARY KEY,
+	username TEXT UNIQUE NOT NULL,
+	display_name TEXT NOT NULL DEFAULT '',
+	password_hash TEXT NOT NULL,
+	disabled BOOLEAN NOT NULL DEFAULT FALSE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tg_user_profiles (
+	id BIGSERIAL PRIMARY KEY,
+	owner_user_key TEXT NOT NULL,
+	name TEXT NOT NULL,
+	avatar_id TEXT NOT NULL DEFAULT 'gold_crown',
+	pin_hash TEXT NOT NULL DEFAULT '',
+	is_kids BOOLEAN NOT NULL DEFAULT FALSE,
+	is_default BOOLEAN NOT NULL DEFAULT FALSE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_user_profiles_owner ON tg_user_profiles (owner_user_key, id ASC);
+
+CREATE TABLE IF NOT EXISTS tg_user_watchlist (
+	user_key TEXT NOT NULL,
+	title_id BIGINT NOT NULL REFERENCES tg_catalog_titles(id) ON DELETE CASCADE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, title_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_user_watchlist_user ON tg_user_watchlist (user_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_catalog_episodes (
+	title_id BIGINT NOT NULL REFERENCES tg_catalog_titles(id) ON DELETE CASCADE,
+	season INT NOT NULL,
+	episode INT NOT NULL,
+	name TEXT NOT NULL DEFAULT '',
+	overview TEXT NOT NULL DEFAULT '',
+	air_date TEXT NOT NULL DEFAULT '',
+	still_url TEXT NOT NULL DEFAULT '',
+	runtime_sec INT NOT NULL DEFAULT 0,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (title_id, season, episode)
+);
+
+CREATE TABLE IF NOT EXISTS tg_episode_progress (
+	user_key TEXT NOT NULL,
+	title_id BIGINT NOT NULL REFERENCES tg_catalog_titles(id) ON DELETE CASCADE,
+	season INT NOT NULL,
+	episode INT NOT NULL,
+	msg_id INT NOT NULL,
+	position_ms BIGINT NOT NULL DEFAULT 0,
+	duration_ms BIGINT NOT NULL DEFAULT 0,
+	completed BOOLEAN NOT NULL DEFAULT FALSE,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, title_id, season, episode)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_episode_progress_lookup ON tg_episode_progress (user_key, title_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_catalog_subtitles (
+	channel_id BIGINT NOT NULL DEFAULT 0,
+	msg_id INT NOT NULL,
+	tg_doc_id BIGINT UNIQUE NOT NULL,
+	title_id BIGINT REFERENCES tg_catalog_titles(id) ON DELETE CASCADE,
+	normalized_name TEXT NOT NULL DEFAULT '',
+	language TEXT NOT NULL DEFAULT 'en',
+	file_name TEXT NOT NULL,
+	season INT NOT NULL DEFAULT 0,
+	episode INT NOT NULL DEFAULT 0,
+	grouped_id BIGINT NOT NULL DEFAULT 0,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (channel_id, msg_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_subtitles_title ON tg_catalog_subtitles (title_id, season, episode);
+
+CREATE TABLE IF NOT EXISTS tg_catalog_sources (
+	source_id BIGSERIAL PRIMARY KEY,
+	channel_ref TEXT NOT NULL,
+	channel_id BIGINT UNIQUE NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	enabled BOOLEAN NOT NULL DEFAULT TRUE,
+	max_msg_id INT NOT NULL DEFAULT 0,
+	scan_cursor INT NOT NULL DEFAULT 0,
+	indexed_files BIGINT NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'idle',
+	last_error TEXT NOT NULL DEFAULT '',
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE tg_catalog_files ADD COLUMN IF NOT EXISTS channel_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tg_catalog_subtitles ADD COLUMN IF NOT EXISTS channel_id BIGINT NOT NULL DEFAULT 0;
+
+DO $$
+DECLARE
+	pk_cols INT;
+BEGIN
+	SELECT array_length(conkey, 1) INTO pk_cols
+	FROM pg_constraint
+	WHERE conrelid = 'tg_catalog_files'::regclass AND contype = 'p';
+	IF pk_cols = 1 THEN
+		ALTER TABLE tg_catalog_files DROP CONSTRAINT tg_catalog_files_pkey;
+		ALTER TABLE tg_catalog_files ADD PRIMARY KEY (channel_id, msg_id);
+	END IF;
+
+	SELECT array_length(conkey, 1) INTO pk_cols
+	FROM pg_constraint
+	WHERE conrelid = 'tg_catalog_subtitles'::regclass AND contype = 'p';
+	IF pk_cols = 1 THEN
+		ALTER TABLE tg_catalog_subtitles DROP CONSTRAINT tg_catalog_subtitles_pkey;
+		ALTER TABLE tg_catalog_subtitles ADD PRIMARY KEY (channel_id, msg_id);
+	END IF;
+END $$;
+
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS thumb_channel_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS active_file_count INT NOT NULL DEFAULT 0;
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS active_ep_count INT NOT NULL DEFAULT 0;
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS best_channel_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS best_msg_id INT NOT NULL DEFAULT 0;
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS best_file_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS best_quality_label TEXT NOT NULL DEFAULT '';
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS best_size BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS needs_tmdb_sync BOOLEAN NOT NULL DEFAULT TRUE;
+
+UPDATE tg_catalog_titles SET needs_tmdb_sync = FALSE WHERE tmdb_id > 0 AND needs_tmdb_sync;
+
+UPDATE tg_catalog_titles t
+SET active_file_count = sub.fc,
+    active_ep_count = sub.ec,
+    best_channel_id = sub.bch,
+    best_msg_id = sub.bmsg,
+    best_file_name = sub.bname,
+    best_quality_label = sub.bq,
+    best_size = sub.bsz
+FROM (
+	SELECT f.title_id,
+	       COUNT(*)::int AS fc,
+	       COUNT(DISTINCT CASE WHEN f.season > 0 THEN (f.season::bigint << 20) | f.episode::bigint END)::int AS ec,
+	       (ARRAY_AGG(f.channel_id ORDER BY f.quality_score DESC, f.size DESC, f.msg_id ASC))[1] AS bch,
+	       (ARRAY_AGG(f.msg_id ORDER BY f.quality_score DESC, f.size DESC, f.msg_id ASC))[1] AS bmsg,
+	       (ARRAY_AGG(f.file_name ORDER BY f.quality_score DESC, f.size DESC, f.msg_id ASC))[1] AS bname,
+	       (ARRAY_AGG(f.quality_label ORDER BY f.quality_score DESC, f.size DESC, f.msg_id ASC))[1] AS bq,
+	       (ARRAY_AGG(f.size ORDER BY f.quality_score DESC, f.size DESC, f.msg_id ASC))[1] AS bsz
+	FROM tg_catalog_files f
+	WHERE NOT f.is_hidden AND NOT f.is_sample
+	GROUP BY f.title_id
+) sub
+WHERE t.id = sub.title_id AND (t.active_file_count <> sub.fc OR t.best_msg_id = 0);
+
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_active_updated ON tg_catalog_titles (updated_at DESC, id DESC) WHERE active_file_count > 0;
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_active_type ON tg_catalog_titles (media_type, updated_at DESC) WHERE active_file_count > 0;
+CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_tmdb_queue ON tg_catalog_titles (updated_at DESC, id DESC) WHERE needs_tmdb_sync AND active_file_count > 0;
+
+DO $$
+BEGIN
+	CREATE EXTENSION IF NOT EXISTS pg_trgm;
+	CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_trgm_title ON tg_catalog_titles USING GIN (title gin_trgm_ops);
+	CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_trgm_norm ON tg_catalog_titles USING GIN (normalized_name gin_trgm_ops);
+	CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_trgm_genres ON tg_catalog_titles USING GIN (genres gin_trgm_ops);
+EXCEPTION WHEN OTHERS THEN
+	NULL;
+END $$;`
 	_, err := s.pool.Exec(ctx, ddl)
 	return err
 }

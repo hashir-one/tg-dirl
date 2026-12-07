@@ -1,0 +1,297 @@
+package `in`.hxdev.auroraflix
+
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import `in`.hxdev.auroraflix.data.download.OfflineStatus
+import `in`.hxdev.auroraflix.ui.components.AuroraBottomNavBar
+import `in`.hxdev.auroraflix.ui.screens.DetailScreen
+import `in`.hxdev.auroraflix.ui.screens.DownloadsScreen
+import `in`.hxdev.auroraflix.ui.screens.HomeScreen
+import `in`.hxdev.auroraflix.ui.screens.LoginScreen
+import `in`.hxdev.auroraflix.ui.screens.MyProfileScreen
+import `in`.hxdev.auroraflix.ui.screens.ProfilePickerScreen
+import `in`.hxdev.auroraflix.ui.screens.SearchScreen
+import `in`.hxdev.auroraflix.ui.theme.AuroraFlixTheme
+import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
+import kotlinx.coroutines.flow.collectLatest
+
+class MainActivity : ComponentActivity() {
+    private var inPipState by mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        val container = (application as AuroraApplication).container
+        val startDest = if (container.authStorage.load()?.isValid == true) "home" else "login"
+
+        setContent {
+            val userPrefs by container.userPreferences.state.collectAsState()
+            AuroraFlixTheme(themeId = userPrefs.themeId) {
+                val navController = rememberNavController()
+                val backStack by navController.currentBackStackEntryAsState()
+                val currentRoute = backStack?.destination?.route.orEmpty()
+                LaunchedEffect(currentRoute) {
+                    if (!currentRoute.startsWith("player/")) {
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    }
+                }
+                val currentBaseRoute = when {
+                    currentRoute.startsWith("home") -> "home"
+                    currentRoute.startsWith("search") -> "search"
+                    currentRoute.startsWith("downloads") -> "downloads"
+                    currentRoute.startsWith("profile") && !currentRoute.startsWith("profiles") -> "profile"
+                    else -> ""
+                }
+                val showBottomBar = currentBaseRoute.isNotEmpty()
+                val downloads by container.downloadManager.downloads.collectAsState()
+                val activeDownloads = downloads.count {
+                    it.status == OfflineStatus.DOWNLOADING || it.status == OfflineStatus.QUEUED
+                }
+
+                var hasCheckedProfilesOnLaunch by remember { mutableStateOf(false) }
+
+                LaunchedEffect(currentBaseRoute) {
+                    if (currentBaseRoute == "home" && !hasCheckedProfilesOnLaunch) {
+                        hasCheckedProfilesOnLaunch = true
+                        container.apiClient.getProfiles().onSuccess { resp ->
+                            val list = resp.profiles
+                            val curId = container.userPreferences.current.activeProfileId
+                            val matched = list.firstOrNull { it.id == curId } ?: list.firstOrNull()
+                            if (matched != null) {
+                                container.userPreferences.setActiveProfile(matched.id, matched.name, matched.avatarId, matched.isKids)
+                            }
+                            if (list.size >= 2) {
+                                navController.navigate("profiles")
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    container.unauthorizedEvents.collectLatest {
+                        hasCheckedProfilesOnLaunch = false
+                        container.userPreferences.clearActiveProfile()
+                        navController.navigate("login") {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
+                }
+
+                Scaffold(
+                    containerColor = ObsidianBg,
+                    bottomBar = {
+                        if (showBottomBar) {
+                            AuroraBottomNavBar(
+                                currentBaseRoute = currentBaseRoute,
+                                activeDownloadCount = activeDownloads,
+                                onSelectTab = { tab ->
+                                    val dest = if (tab == "search") "search?genre=" else tab
+                                    navController.navigate(dest) {
+                                        popUpTo("home") { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                            )
+                        }
+                    },
+                ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else 0.dp)) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = startDest,
+                        ) {
+                            composable("login") {
+                                LoginScreen(
+                                    apiClient = container.apiClient,
+                                    onLoginSuccess = {
+                                        navController.navigate("home") {
+                                            popUpTo(0) { inclusive = true }
+                                        }
+                                    },
+                                )
+                            }
+
+                            composable("profiles") {
+                                ProfilePickerScreen(
+                                    apiClient = container.apiClient,
+                                    userPreferences = container.userPreferences,
+                                    onProfileSelected = {
+                                        navController.navigate("home") {
+                                            popUpTo("home") { inclusive = true }
+                                        }
+                                    },
+                                )
+                            }
+
+                            composable("home") {
+                                HomeScreen(
+                                    apiClient = container.apiClient,
+                                    userPreferences = container.userPreferences,
+                                    onOpenDetail = { titleId ->
+                                        navController.navigate("detail/$titleId")
+                                    },
+                                    onPlayTitle = { item ->
+                                        val msgId = if (item.resumeMsgId > 0) item.resumeMsgId else item.bestMsgId
+                                        if (msgId > 0) {
+                                            val resume = if (item.resumePositionMs > 5000L) item.resumePositionMs else 0L
+                                            navController.navigate("player/${item.id}/$msgId/$resume")
+                                        } else {
+                                            navController.navigate("detail/${item.id}")
+                                        }
+                                    },
+                                    onOpenSearch = { genre ->
+                                        navController.navigate("search?genre=${Uri.encode(genre)}")
+                                    },
+                                    onOpenProfiles = {
+                                        navController.navigate("profiles")
+                                    },
+                                )
+                            }
+
+                            composable(
+                                route = "search?genre={genre}",
+                                arguments = listOf(navArgument("genre") {
+                                    type = NavType.StringType
+                                    defaultValue = ""
+                                }),
+                            ) { entry ->
+                                val genre = entry.arguments?.getString("genre").orEmpty()
+                                SearchScreen(
+                                    initialGenre = genre,
+                                    apiClient = container.apiClient,
+                                    showBackButton = genre.isNotBlank(),
+                                    onBack = { navController.popBackStack() },
+                                    onOpenDetail = { titleId -> navController.navigate("detail/$titleId") },
+                                )
+                            }
+
+                            composable("downloads") {
+                                DownloadsScreen(
+                                    downloadManager = container.downloadManager,
+                                    userPreferences = container.userPreferences,
+                                    onPlayOffline = { titleId, msgId ->
+                                        navController.navigate("player/$titleId/$msgId/0")
+                                    },
+                                    onOpenDetail = { titleId ->
+                                        navController.navigate("detail/$titleId")
+                                    },
+                                )
+                            }
+
+                            composable("profile") {
+                                MyProfileScreen(
+                                    apiClient = container.apiClient,
+                                    authStorage = container.authStorage,
+                                    userPreferences = container.userPreferences,
+                                    downloadManager = container.downloadManager,
+                                    onSwitchProfile = {
+                                        navController.navigate("profiles")
+                                    },
+                                    onOpenDownloads = {
+                                        navController.navigate("downloads") {
+                                            popUpTo("home") { saveState = true }
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenDetail = { titleId ->
+                                        navController.navigate("detail/$titleId")
+                                    },
+                                    onPlayTitle = { item ->
+                                        val msgId = if (item.resumeMsgId > 0) item.resumeMsgId else item.bestMsgId
+                                        if (msgId > 0) {
+                                            val resume = if (item.resumePositionMs > 5000L) item.resumePositionMs else 0L
+                                            navController.navigate("player/${item.id}/$msgId/$resume")
+                                        } else {
+                                            navController.navigate("detail/${item.id}")
+                                        }
+                                    },
+                                    onLogout = {
+                                        hasCheckedProfilesOnLaunch = false
+                                        container.authStorage.clearSession()
+                                        container.userPreferences.clearActiveProfile()
+                                        navController.navigate("login") {
+                                            popUpTo(0) { inclusive = true }
+                                        }
+                                    },
+                                )
+                            }
+
+                            composable(
+                                route = "detail/{titleId}",
+                                arguments = listOf(navArgument("titleId") { type = NavType.LongType }),
+                            ) { entry ->
+                                val titleId = entry.arguments?.getLong("titleId") ?: 0L
+                                DetailScreen(
+                                    titleId = titleId,
+                                    apiClient = container.apiClient,
+                                    downloadManager = container.downloadManager,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayFile = { tid, msgId, resumeMs ->
+                                        navController.navigate("player/$tid/$msgId/$resumeMs")
+                                    },
+                                    onOpenDetail = { nextId ->
+                                        navController.navigate("detail/$nextId")
+                                    },
+                                )
+                            }
+
+                            composable(
+                                route = "player/{titleId}/{msgId}/{resumeMs}",
+                                arguments = listOf(
+                                    navArgument("titleId") { type = NavType.LongType },
+                                    navArgument("msgId") { type = NavType.IntType },
+                                    navArgument("resumeMs") { type = NavType.LongType },
+                                ),
+                            ) { entry ->
+                                val tid = entry.arguments?.getLong("titleId") ?: 0L
+                                val msgId = entry.arguments?.getInt("msgId") ?: 0
+                                val resumeMs = entry.arguments?.getLong("resumeMs") ?: 0L
+                                `in`.hxdev.auroraflix.ui.screens.PlayerScreen(
+                                    titleId = tid,
+                                    initialMsgId = msgId,
+                                    initialResumeMs = resumeMs,
+                                    isInPictureInPicture = inPipState,
+                                    apiClient = container.apiClient,
+                                    userPreferences = container.userPreferences,
+                                    downloadManager = container.downloadManager,
+                                    dataSourceFactory = container.mediaDataSourceFactory,
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipState = isInPictureInPictureMode
+    }
+}

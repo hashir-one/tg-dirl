@@ -1,0 +1,66 @@
+package `in`.hxdev.auroraflix
+
+import `in`.hxdev.auroraflix.data.download.RangePartitionMath
+import `in`.hxdev.auroraflix.data.local.THEME_CRIMSON
+import `in`.hxdev.auroraflix.data.local.THEME_CYAN
+import `in`.hxdev.auroraflix.data.local.THEME_GOLD
+import `in`.hxdev.auroraflix.player.ClusterRangeMath
+import `in`.hxdev.auroraflix.ui.theme.paletteForTheme
+import `in`.hxdev.auroraflix.util.buildAudioTrackDisplayLabel
+import `in`.hxdev.auroraflix.util.formatDurationMs
+import `in`.hxdev.auroraflix.util.formatFileSize
+import `in`.hxdev.auroraflix.util.normalizeServerUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ClusterRangeMathTest {
+    @Test
+    fun chunkBoundsAndContentRangeParsing() {
+        val total = 5_000_000L
+        val chunk1End = ClusterRangeMath.computeChunkEnd(0L, total, 2_097_152L)
+        assertEquals(2_097_151L, chunk1End)
+
+        val lastEnd = ClusterRangeMath.computeChunkEnd(4_194_304L, total, 2_097_152L)
+        assertEquals(4_999_999L, lastEnd)
+
+        assertEquals("bytes=0-2097151", ClusterRangeMath.buildRangeHeader(0L, chunk1End))
+        assertEquals(5_000_000L, ClusterRangeMath.parseContentRangeTotal("bytes 0-2097151/5000000"))
+        assertEquals(-1L, ClusterRangeMath.parseContentRangeTotal("bytes */*"))
+    }
+
+    @Test
+    fun formatterAndServerUrlHelpers() {
+        assertEquals("https://oracle.hxdev.in", normalizeServerUrl("oracle.hxdev.in/"))
+        assertEquals("http://127.0.0.1:8080", normalizeServerUrl("http://127.0.0.1:8080/"))
+        assertEquals("1:02:05", formatDurationMs(3_725_000L))
+        assertEquals("05:09", formatDurationMs(309_000L))
+        assertEquals("2.00 GiB", formatFileSize(2L * 1024L * 1024L * 1024L))
+
+        val ddPlus = buildAudioTrackDisplayLabel(0, null, "hin", 6, "audio/eac3")
+        assertTrue(ddPlus.contains("Hindi") && ddPlus.contains("5.1") && ddPlus.contains("E-AC3"))
+    }
+
+    @Test
+    fun offlineRangePartitioningCoversExactFileBounds() {
+        val total = 5_000_000L
+        val chunks = RangePartitionMath.computeRanges(total, 2_097_152L)
+        assertEquals(3, chunks.size)
+        assertEquals(0L, chunks[0].start)
+        assertEquals(2_097_151L, chunks[0].endInclusive)
+        assertEquals(4_194_304L, chunks[2].start)
+        assertEquals(4_999_999L, chunks[2].endInclusive)
+        assertTrue(RangePartitionMath.computeRanges(0L).isEmpty())
+    }
+
+    @Test
+    fun themePalettesResolveCleanly() {
+        val crimson = paletteForTheme(THEME_CRIMSON)
+        val cyan = paletteForTheme(THEME_CYAN)
+        val gold = paletteForTheme(THEME_GOLD)
+        assertEquals("crimson_cinema", crimson.id)
+        assertEquals("electric_aurora", cyan.id)
+        assertEquals("champagne_gold", gold.id)
+        assertEquals("champagne_gold", paletteForTheme("unknown").id)
+    }
+}

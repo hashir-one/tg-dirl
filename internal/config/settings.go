@@ -53,6 +53,11 @@ type RuntimeSettings struct {
 	KeepAliveIntervalSec    int      `json:"keepalive_interval_sec"`
 	KeepAliveIncludeWorkers bool     `json:"keepalive_include_workers"`
 	KeepAliveURLs           []string `json:"keepalive_urls"`
+	TMDBAPIKey              string   `json:"tmdb_api_key"`
+	AppAccessKey            string   `json:"app_access_key"`
+	EnableAppSignup         bool     `json:"enable_app_signup"`
+	DuplicateEditionPolicy  string   `json:"duplicate_edition_policy"`
+	AutoDeleteDuplicates    bool     `json:"auto_delete_duplicates"`
 }
 
 // RuntimePatch updates any non-nil runtime field atomically.
@@ -80,6 +85,11 @@ type RuntimePatch struct {
 	KeepAliveIntervalSec    *int      `json:"keepalive_interval_sec,omitempty"`
 	KeepAliveIncludeWorkers *bool     `json:"keepalive_include_workers,omitempty"`
 	KeepAliveURLs           *[]string `json:"keepalive_urls,omitempty"`
+	TMDBAPIKey              *string   `json:"tmdb_api_key,omitempty"`
+	AppAccessKey            *string   `json:"app_access_key,omitempty"`
+	EnableAppSignup         *bool     `json:"enable_app_signup,omitempty"`
+	DuplicateEditionPolicy  *string   `json:"duplicate_edition_policy,omitempty"`
+	AutoDeleteDuplicates    *bool     `json:"auto_delete_duplicates,omitempty"`
 	AdminUser               *string   `json:"admin_user,omitempty"`
 	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
 }
@@ -181,7 +191,7 @@ func (c *Config) initDataDirAndPersistedState(needSecret bool) error {
 
 	dirty := false
 	if hasFile && persisted.Runtime != nil {
-		_ = c.applyRuntimeLocked(persisted.Runtime)
+		_ = c.applyRuntimeWithVersionLocked(persisted.Runtime, persisted.Version)
 	}
 
 	if needSecret {
@@ -236,6 +246,10 @@ func (c *Config) initDataDirAndPersistedState(needSecret bool) error {
 }
 
 func (c *Config) applyRuntimeLocked(rt *RuntimeSettings) error {
+	return c.applyRuntimeWithVersionLocked(rt, 2)
+}
+
+func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int) error {
 	if rt == nil {
 		return nil
 	}
@@ -307,6 +321,27 @@ func (c *Config) applyRuntimeLocked(rt *RuntimeSettings) error {
 	if rt.KeepAliveURLs != nil {
 		c.KeepAliveURLs = NormalizeWorkerNodes(rt.KeepAliveURLs)
 	}
+	if version >= 2 {
+		c.TMDBAPIKey = strings.TrimSpace(rt.TMDBAPIKey)
+		c.AppAccessKey = strings.TrimSpace(rt.AppAccessKey)
+		c.EnableAppSignup = rt.EnableAppSignup
+		c.AutoDeleteDuplicates = rt.AutoDeleteDuplicates
+		if pol := strings.ToLower(strings.TrimSpace(rt.DuplicateEditionPolicy)); pol == "keep_all_versions" {
+			c.DuplicateEditionPolicy = "keep_all_versions"
+		} else {
+			c.DuplicateEditionPolicy = "keep_best"
+		}
+	} else {
+		if strings.TrimSpace(rt.TMDBAPIKey) != "" {
+			c.TMDBAPIKey = strings.TrimSpace(rt.TMDBAPIKey)
+		}
+		if strings.TrimSpace(rt.AppAccessKey) != "" {
+			c.AppAccessKey = strings.TrimSpace(rt.AppAccessKey)
+		}
+		if strings.EqualFold(strings.TrimSpace(rt.DuplicateEditionPolicy), "keep_all_versions") {
+			c.DuplicateEditionPolicy = "keep_all_versions"
+		}
+	}
 	return nil
 }
 
@@ -346,7 +381,19 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		KeepAliveIntervalSec:    c.effectiveKeepAliveIntervalLocked(),
 		KeepAliveIncludeWorkers: c.KeepAliveIncludeWorkers,
 		KeepAliveURLs:           cloneStringSlice(c.KeepAliveURLs),
+		TMDBAPIKey:              c.TMDBAPIKey,
+		AppAccessKey:            c.AppAccessKey,
+		EnableAppSignup:         c.EnableAppSignup,
+		DuplicateEditionPolicy:  c.effectiveDupPolicyLocked(),
+		AutoDeleteDuplicates:    c.AutoDeleteDuplicates,
 	}
+}
+
+func (c *Config) effectiveDupPolicyLocked() string {
+	if strings.EqualFold(strings.TrimSpace(c.DuplicateEditionPolicy), "keep_all_versions") {
+		return "keep_all_versions"
+	}
+	return "keep_best"
 }
 
 func (c *Config) effectiveKeepAliveIntervalLocked() int {
@@ -498,6 +545,25 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	if p.KeepAliveURLs != nil {
 		next.KeepAliveURLs = NormalizeWorkerNodes(*p.KeepAliveURLs)
 	}
+	if p.TMDBAPIKey != nil {
+		next.TMDBAPIKey = strings.TrimSpace(*p.TMDBAPIKey)
+	}
+	if p.AppAccessKey != nil {
+		next.AppAccessKey = strings.TrimSpace(*p.AppAccessKey)
+	}
+	if p.EnableAppSignup != nil {
+		next.EnableAppSignup = *p.EnableAppSignup
+	}
+	if p.DuplicateEditionPolicy != nil {
+		pol := strings.ToLower(strings.TrimSpace(*p.DuplicateEditionPolicy))
+		if pol != "keep_best" && pol != "keep_all_versions" {
+			return next, errors.New("duplicate_edition_policy must be keep_best or keep_all_versions")
+		}
+		next.DuplicateEditionPolicy = pol
+	}
+	if p.AutoDeleteDuplicates != nil {
+		next.AutoDeleteDuplicates = *p.AutoDeleteDuplicates
+	}
 
 	if err := c.applyRuntimeLocked(&next); err != nil {
 		return next, err
@@ -561,7 +627,7 @@ func (c *Config) saveCurrentLocked() error {
 		}
 	}
 	rt := c.snapshotRuntimeLocked()
-	cur.Version = 1
+	cur.Version = 2
 	cur.Runtime = &rt
 	cur.AdminUser = c.AdminUser
 	if c.AdminPasswordHash != "" {
@@ -575,7 +641,7 @@ func (c *Config) saveCurrentLocked() error {
 }
 
 func (c *Config) writePersistedLocked(p *persistedSettingsFile) error {
-	p.Version = 1
+	p.Version = 2
 	p.UpdatedAt = time.Now().UTC()
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
@@ -624,6 +690,75 @@ func (c *Config) VerifyAdminCredentials(user, pass string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(pass), []byte(plain)) == 1
+}
+
+// VerifyAppAccess verifies mobile app credentials against APP_ACCESS_KEY (if set)
+// or Admin credentials (allowing empty username to default to AdminUser), returning a canonical user key.
+func (c *Config) VerifyAppAccess(user, pass string) (string, bool) {
+	c.mu.RLock()
+	appKey := strings.TrimSpace(c.AppAccessKey)
+	wantUser := c.AdminUser
+	if wantUser == "" {
+		wantUser = "admin"
+	}
+	c.mu.RUnlock()
+
+	pass = strings.TrimSpace(pass)
+	if pass == "" {
+		return "", false
+	}
+	u := strings.TrimSpace(user)
+	if u == "" {
+		u = wantUser
+	}
+	if appKey != "" && subtle.ConstantTimeCompare([]byte(pass), []byte(appKey)) == 1 {
+		return "app:" + strings.ToLower(u), true
+	}
+	if c.VerifyAdminCredentials(u, pass) {
+		return "app:" + strings.ToLower(u), true
+	}
+	return "", false
+}
+
+// GetTMDBAPIKey returns the configured TMDB v3 API key or read access token (if any).
+func (c *Config) GetTMDBAPIKey() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.TMDBAPIKey)
+}
+
+// GetDuplicateEditionPolicy returns "keep_best" (default) or "keep_all_versions".
+func (c *Config) GetDuplicateEditionPolicy() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if strings.EqualFold(strings.TrimSpace(c.DuplicateEditionPolicy), "keep_all_versions") {
+		return "keep_all_versions"
+	}
+	return "keep_best"
+}
+
+// GetAutoDeleteDuplicates reports whether replaced duplicate channel posts should be deleted automatically.
+func (c *Config) GetAutoDeleteDuplicates() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.AutoDeleteDuplicates
+}
+
+// IsAppSignupEnabled reports whether self-registration of watch-only mobile viewer accounts is open.
+func (c *Config) IsAppSignupEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.EnableAppSignup
+}
+
+// HashPassword hashes a plaintext password with a random 16-byte salt using SHA-256.
+func HashPassword(pw string) (string, error) {
+	return hashPassword(pw)
+}
+
+// VerifyPasswordHash compares a plaintext password against a salted SHA-256 hash.
+func VerifyPasswordHash(pw, encoded string) bool {
+	return verifyPasswordHash(pw, encoded)
 }
 
 // Thread-safe runtime accessors for hot-reloadable configuration fields.
@@ -683,7 +818,7 @@ func (c *Config) AttachSettingsBackend(ctx context.Context, backend SettingsBack
 		return fmt.Errorf("decode db settings for %s: %w", nodeKey, err)
 	}
 	if persisted.Runtime != nil {
-		if err := c.applyRuntimeLocked(persisted.Runtime); err != nil {
+		if err := c.applyRuntimeWithVersionLocked(persisted.Runtime, persisted.Version); err != nil {
 			return err
 		}
 	}
@@ -1005,6 +1140,9 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "KEEPALIVE_INTERVAL_SEC=%d\n", rt.KeepAliveIntervalSec)
 	fmt.Fprintf(&sb, "KEEPALIVE_INCLUDE_WORKERS=%t\n", rt.KeepAliveIncludeWorkers)
 	fmt.Fprintf(&sb, "KEEPALIVE_URLS=%s\n", strings.Join(rt.KeepAliveURLs, ","))
+	fmt.Fprintf(&sb, "ENABLE_APP_SIGNUP=%t\n", rt.EnableAppSignup)
+	fmt.Fprintf(&sb, "DUPLICATE_EDITION_POLICY=%s\n", rt.DuplicateEditionPolicy)
+	fmt.Fprintf(&sb, "AUTO_DELETE_DUPLICATES=%t\n", rt.AutoDeleteDuplicates)
 	return sb.String()
 }
 

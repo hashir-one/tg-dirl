@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"tg-dirl/internal/bot"
+	"tg-dirl/internal/catalog"
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
@@ -128,6 +129,7 @@ func runServer(envPath string) error {
 	httpSrv.AttachAdmin(st, pool, streamer, nodePool)
 	httpSrv.AttachKeepAlive(keepAlive)
 	keepAlive.Start(ctx)
+	var catSvc *catalog.Service
 	if cfg.IsWorkerMode() {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
 	} else {
@@ -135,6 +137,11 @@ func runServer(envPath string) error {
 		h := bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)
 		if pgStore != nil {
 			h.AttachDB(pgStore)
+			httpSrv.AttachAppDB(pgStore)
+			catSvc = catalog.NewService(cfg, log, pgStore, pool, resolver)
+			catSvc.AttachDispatcher(dispatcher)
+			h.AttachCatalog(catSvc)
+			httpSrv.AttachCatalog(catSvc)
 		}
 	}
 
@@ -152,6 +159,25 @@ func runServer(envPath string) error {
 		_ = st.Flush(shutdownCtx)
 		cancel()
 		return fmt.Errorf("start telegram pool: %w", err)
+	}
+
+	if catSvc != nil {
+		catSvc.StartBackgroundWorkers(ctx)
+		go func() {
+			sCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+			if sum, sErr := catSvc.SyncChannelHistory(sCtx, false); sErr != nil {
+				log.Warn("Catalog startup sync failed", zap.Error(sErr))
+			} else {
+				log.Info("Catalog startup sync finished",
+					zap.Int("scanned", sum.Scanned),
+					zap.Int("indexed", sum.Indexed),
+					zap.Int("duplicates", sum.Duplicates),
+					zap.Int("deleted", sum.Deleted),
+					zap.Int("max_msg_id", sum.MaxMsgID),
+				)
+			}
+		}()
 	}
 
 	select {

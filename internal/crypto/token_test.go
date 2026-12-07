@@ -97,3 +97,53 @@ func TestAdminSessionTokens(t *testing.T) {
 		t.Fatalf("expected ErrExpiredToken after expiry, got %v", err)
 	}
 }
+
+func TestMultiChannelTokens(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	signer := NewSigner([]byte("multi-channel-secret-key"))
+	signer.now = func() time.Time { return now }
+
+	// ChannelID = 0 stays compact legacy token returning channelID 0
+	legacyTok, err := signer.SignForChannel(0, 42, 0)
+	if err != nil {
+		t.Fatalf("SignForChannel legacy failed: %v", err)
+	}
+	ch0, id0, err := signer.VerifyWithChannel(legacyTok)
+	if err != nil || ch0 != 0 || id0 != 42 {
+		t.Fatalf("expected ch=0 id=42, got ch=%d id=%d err=%v", ch0, id0, err)
+	}
+
+	// Archive channel >0 encodes both channelID and msgID statelessly
+	archTok, err := signer.SignForChannel(1987654321, 550258, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("SignForChannel archive failed: %v", err)
+	}
+	ch1, id1, err := signer.VerifyWithChannel(archTok)
+	if err != nil || ch1 != 1987654321 || id1 != 550258 {
+		t.Fatalf("expected ch=1987654321 id=550258, got ch=%d id=%d err=%v", ch1, id1, err)
+	}
+
+	now = now.Add(11 * time.Minute)
+	if _, _, err := signer.VerifyWithChannel(archTok); err != ErrExpiredToken {
+		t.Fatalf("expected ErrExpiredToken after expiry, got %v", err)
+	}
+}
+
+func TestAppSessionTokensDomainSeparation(t *testing.T) {
+	signer := NewSigner([]byte("app-secret-key-bytes"))
+	appTok, err := signer.SignAppSession("app:admin", time.Hour)
+	if err != nil {
+		t.Fatalf("SignAppSession failed: %v", err)
+	}
+	sub, err := signer.VerifyAppSession(appTok)
+	if err != nil || sub != "app:admin" {
+		t.Fatalf("VerifyAppSession got sub=%q err=%v", sub, err)
+	}
+	if _, err := signer.VerifyAdminSession(appTok); err != ErrInvalidToken {
+		t.Fatalf("app token accepted as admin token: %v", err)
+	}
+	adminTok, _ := signer.SignAdminSession("admin:admin", time.Hour)
+	if _, err := signer.VerifyAppSession(adminTok); err != ErrInvalidToken {
+		t.Fatalf("admin token accepted as app token: %v", err)
+	}
+}

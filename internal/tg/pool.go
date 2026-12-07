@@ -42,6 +42,7 @@ type Worker struct {
 
 	logChannelMu sync.RWMutex
 	logChannel   *tg.InputChannel
+	extraChans   map[int64]*tg.InputChannel
 
 	activeStreams atomic.Int64
 	cooldownUntil atomic.Int64
@@ -155,6 +156,46 @@ func (w *Worker) LogChannel() (*tg.InputChannel, bool) {
 		return nil, false
 	}
 	return ch, true
+}
+
+// ResolveChannel returns this worker's InputChannel for channelID (or LOG_CHANNEL when channelID <= 0),
+// lazily calling channels.getChannels and caching the worker-specific AccessHash in memory.
+func (w *Worker) ResolveChannel(ctx context.Context, channelID int64) (*tg.InputChannel, error) {
+	if channelID <= 0 {
+		ch, ok := w.LogChannel()
+		if !ok {
+			return nil, fmt.Errorf("worker %s has no resolved LOG_CHANNEL", w.ID)
+		}
+		return ch, nil
+	}
+	w.logChannelMu.RLock()
+	if w.logChannel != nil && w.logChannel.ChannelID == channelID {
+		ch := w.logChannel
+		w.logChannelMu.RUnlock()
+		return ch, nil
+	}
+	if w.extraChans != nil {
+		if ch, ok := w.extraChans[channelID]; ok && ch != nil {
+			w.logChannelMu.RUnlock()
+			return ch, nil
+		}
+	}
+	w.logChannelMu.RUnlock()
+
+	if w.API == nil {
+		return nil, fmt.Errorf("worker %s API not ready", w.ID)
+	}
+	resolved, err := resolveLogChannel(ctx, w.API, strconv.FormatInt(channelID, 10), false)
+	if err != nil {
+		return nil, fmt.Errorf("worker %s resolve channel %d: %w", w.ID, channelID, err)
+	}
+	w.logChannelMu.Lock()
+	if w.extraChans == nil {
+		w.extraChans = make(map[int64]*tg.InputChannel)
+	}
+	w.extraChans[channelID] = resolved
+	w.logChannelMu.Unlock()
+	return resolved, nil
 }
 
 // WorkerSnapshot summarizes live worker health for /stats and readiness checks.
@@ -361,6 +402,35 @@ func (p *Pool) LogInputChannel() (*tg.InputChannel, error) {
 		return nil, errors.New("LOG_CHANNEL not resolved")
 	}
 	return ch, nil
+}
+
+// ResolveChannelRef resolves a numeric ID ("-100...") or "@username" channel via the primary bot.
+func (p *Pool) ResolveChannelRef(ctx context.Context, raw string) (*tg.InputChannel, string, error) {
+	if p == nil || p.primary == nil || p.primary.API == nil {
+		return nil, "", errors.New("primary bot not initialized")
+	}
+	ch, err := resolveLogChannel(ctx, p.primary.API, raw, false)
+	if err != nil {
+		return nil, "", err
+	}
+	title := raw
+	if chats, cErr := p.primary.API.ChannelsGetChannels(ctx, []tg.InputChannelClass{ch}); cErr == nil {
+		for _, c := range chats.GetChats() {
+			if fullCh, ok := c.(*tg.Channel); ok && fullCh.ID == ch.ChannelID {
+				if strings.TrimSpace(fullCh.Title) != "" {
+					title = fullCh.Title
+				}
+				break
+			}
+		}
+	}
+	p.primary.logChannelMu.Lock()
+	if p.primary.extraChans == nil {
+		p.primary.extraChans = make(map[int64]*tg.InputChannel)
+	}
+	p.primary.extraChans[ch.ChannelID] = ch
+	p.primary.logChannelMu.Unlock()
+	return ch, title, nil
 }
 
 // MetaClient picks a healthy raw *tg.Client to query channels.getMessages.

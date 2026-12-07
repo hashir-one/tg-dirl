@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"tg-dirl/internal/config"
+	"tg-dirl/internal/db"
 	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
 	"tg-dirl/internal/web"
@@ -367,6 +368,11 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 			}()
 		}
 	}
+	if immediate && updated.TMDBAPIKey != "" && s.catalog != nil {
+		if wake, ok := s.catalog.(interface{ TriggerTMDBEnricher() }); ok {
+			wake.TriggerTMDBEnricher()
+		}
+	}
 	if s.keepAlive != nil {
 		s.keepAlive.Configure(updated.KeepAliveEnabled, updated.KeepAliveIntervalSec, s.cfg.GetKeepAliveTargets())
 		if immediate && updated.KeepAliveEnabled {
@@ -475,6 +481,151 @@ func (s *Server) handleAdminLogs(w http.ResponseWriter, r *http.Request) {
 		entries = []state.LogEntry{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleAdminCatalogSync(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Catalog indexing requires full mode with PostgreSQL"})
+		return
+	}
+	full := r.URL.Query().Get("full") != "0"
+	sum, err := s.catalog.SyncChannelHistory(r.Context(), full)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": sum})
+}
+
+func (s *Server) handleAdminListCatalogSources(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"sources": []any{}, "tmdb_pending": 0})
+		return
+	}
+	sources, pending, err := s.catalog.ListSourceChannels(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources, "tmdb_pending": pending})
+}
+
+func (s *Server) handleAdminAddCatalogSource(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Catalog indexing requires full mode with PostgreSQL"})
+		return
+	}
+	var req struct {
+		Channel string `json:"channel"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
+		return
+	}
+	if strings.TrimSpace(req.Channel) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "channel ID or @username is required"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	src, err := s.catalog.AddSourceChannel(ctx, req.Channel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "source": src})
+}
+
+func (s *Server) handleAdminSyncCatalogSource(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Catalog unavailable"})
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source id"})
+		return
+	}
+	if err := s.catalog.StartSourceSync(id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminPauseCatalogSource(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Catalog unavailable"})
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source id"})
+		return
+	}
+	if err := s.catalog.PauseSourceSync(id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminDeleteCatalogSource(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Catalog unavailable"})
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source id"})
+		return
+	}
+	if err := s.catalog.RemoveSourceChannel(r.Context(), id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminListAppUsers(w http.ResponseWriter, r *http.Request) {
+	if s.appDB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"users": []any{}})
+		return
+	}
+	users, err := s.appDB.ListAppUsers(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if users == nil {
+		users = []db.AppUserRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+func (s *Server) handleAdminToggleAppUser(w http.ResponseWriter, r *http.Request) {
+	if s.appDB == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "PostgreSQL required"})
+		return
+	}
+	uname := strings.TrimSpace(r.PathValue("username"))
+	var req struct {
+		Disabled bool `json:"disabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
+		return
+	}
+	updated, err := s.appDB.SetAppUserDisabled(r.Context(), uname, req.Disabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if !updated {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "user not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

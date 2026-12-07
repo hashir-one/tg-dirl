@@ -20,12 +20,20 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/time/rate"
 
+	"tg-dirl/internal/catalog"
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
 	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
 )
+
+// CatalogIndexer handles LOG_CHANNEL deduplication, indexing, and backfill synchronization.
+type CatalogIndexer interface {
+	FindExistingForUpload(ctx context.Context, meta *tginternal.FileMeta) (int, *tginternal.FileMeta, bool)
+	IndexChannelMessage(ctx context.Context, msg *tg.Message) (*db.UpsertCatalogResult, error)
+	SyncChannelHistory(ctx context.Context, fullRescan bool) (catalog.SyncSummary, error)
+}
 
 // BotDatabase defines optional persistent PostgreSQL operations used by bot commands.
 type BotDatabase interface {
@@ -60,6 +68,7 @@ type Handler struct {
 	state    *state.Store
 	nodes    *state.NodePool
 	db       BotDatabase
+	catalog  CatalogIndexer
 
 	limitersMu   sync.Mutex
 	limiters     *lru.Cache[int64, *rate.Limiter]
@@ -71,6 +80,13 @@ type Handler struct {
 func (h *Handler) AttachDB(database BotDatabase) {
 	if h != nil {
 		h.db = database
+	}
+}
+
+// AttachCatalog enables automatic LOG_CHANNEL indexing, cross-user dedup, and /sync backfill.
+func (h *Handler) AttachCatalog(c CatalogIndexer) {
+	if h != nil {
+		h.catalog = c
 	}
 }
 
@@ -158,6 +174,8 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 			return h.handleBanCommand(ctx, senderID, text, false, e, u)
 		case "/maintenance":
 			return h.handleMaintenanceCommand(ctx, senderID, text, e, u)
+		case "/sync":
+			return h.handleSyncCommand(ctx, senderID, text, e, u)
 		case "/broadcast":
 			return h.handleBroadcastCommand(ctx, senderID, msg, e, u)
 		case "/link":
@@ -296,6 +314,7 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 			styling.BotCommand("/maintenance"), styling.Plain("\n"),
 			styling.BotCommand("/ban"), styling.Plain("  •  "),
 			styling.BotCommand("/unban"), styling.Plain("  •  "),
+			styling.BotCommand("/sync"), styling.Plain("  •  "),
 			styling.BotCommand("/broadcast"),
 		)
 	}
@@ -555,6 +574,48 @@ func (h *Handler) handleMaintenanceCommand(ctx context.Context, senderID int64, 
 	return err
 }
 
+func (h *Handler) handleSyncCommand(ctx context.Context, senderID int64, text string, e tg.Entities, u *tg.UpdateNewMessage) error {
+	if !h.isOwnerOrOpenAdmin(senderID) {
+		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
+		return err
+	}
+	if h.catalog == nil {
+		_, err := h.replySender(e, u).Text(ctx, "Catalog indexing requires PostgreSQL (`DATABASE_URL`).")
+		return err
+	}
+	full := false
+	if fields := strings.Fields(text); len(fields) >= 2 && strings.EqualFold(fields[1], "full") {
+		full = true
+	}
+	modeLabel := "incremental"
+	if full {
+		modeLabel = "full"
+	}
+	_, _ = h.replySender(e, u).Textf(ctx, "🔄 Running %s LOG_CHANNEL sync for AuroraFlix catalog...", modeLabel)
+
+	sCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	sum, err := h.catalog.SyncChannelHistory(sCtx, full)
+	if err != nil {
+		_, rErr := h.replySender(e, u).Textf(ctx, "❌ Catalog sync failed: %v", err)
+		return rErr
+	}
+
+	var card strings.Builder
+	fmt.Fprintf(&card, "🔎 Scanned IDs: %d\n", sum.Scanned)
+	fmt.Fprintf(&card, "🎬 Indexed Media: %d\n", sum.Indexed)
+	fmt.Fprintf(&card, "🛡 Duplicates Skipped/Merged: %d\n", sum.Duplicates)
+	fmt.Fprintf(&card, "🗑 Deleted Cleaned: %d\n", sum.Deleted)
+	fmt.Fprintf(&card, "📌 Highest Msg ID: %d", sum.MaxMsgID)
+
+	_, err = h.replySender(e, u).NoWebpage().StyledText(ctx,
+		styling.Bold("✅ AuroraFlix Catalog Synced"),
+		styling.Plain("\n\n"),
+		styling.Blockquote(card.String(), false),
+	)
+	return err
+}
+
 func (h *Handler) handleBroadcastCommand(ctx context.Context, senderID int64, msg *tg.Message, e tg.Entities, u *tg.UpdateNewMessage) error {
 	if !h.isOwnerOrOpenAdmin(senderID) {
 		_, err := h.replySender(e, u).Text(ctx, "🔒 This command is restricted to bot owners.")
@@ -788,44 +849,82 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 		return nil, "", err
 	}
 
-	fromPeer, err := resolveInputPeer(msg.PeerID, e)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve source peer: %w", err)
-	}
-	logCh, err := h.pool.LogInputChannel()
-	if err != nil {
-		return nil, "", err
-	}
-	primary := h.pool.Primary()
-	if primary == nil {
-		return nil, "", errors.New("primary bot not ready")
-	}
-
-	randID, err := primary.Client.RandInt64()
-	if err != nil {
-		randID = time.Now().UnixNano()
-	}
-
-	fwdRes, err := primary.API.MessagesForwardMessages(ctx, &tg.MessagesForwardMessagesRequest{
-		FromPeer:   fromPeer,
-		ID:         []int{msg.ID},
-		RandomID:   []int64{randID},
-		ToPeer:     &tg.InputPeerChannel{ChannelID: logCh.ChannelID, AccessHash: logCh.AccessHash},
-		DropAuthor: h.cfg.GetLogDropAuthor(),
-	})
-	if err != nil {
-		return nil, "", fmt.Errorf("forward media to LOG_CHANNEL: %w", err)
+	var logMsgID int
+	reusedExisting := false
+	if h.catalog != nil {
+		if existingID, existingMeta, ok := h.catalog.FindExistingForUpload(ctx, meta); ok && existingID > 0 {
+			logMsgID = existingID
+			if existingMeta != nil {
+				meta = existingMeta
+			} else {
+				meta.MsgID = existingID
+			}
+			reusedExisting = true
+			h.log.Info("Skipped duplicate forward into LOG_CHANNEL",
+				zap.Int("reused_msg_id", logMsgID),
+				zap.String("file", meta.FileName),
+				zap.Int64("doc_id", meta.DocID),
+			)
+		}
 	}
 
-	logMsgID, fwdMsg, err := tginternal.ExtractForwardedMessage(fwdRes, logCh.ChannelID)
-	if err != nil {
-		return nil, "", fmt.Errorf("extract forwarded message ID: %w", err)
-	}
+	if !reusedExisting {
+		fromPeer, err := resolveInputPeer(msg.PeerID, e)
+		if err != nil {
+			return nil, "", fmt.Errorf("resolve source peer: %w", err)
+		}
+		logCh, err := h.pool.LogInputChannel()
+		if err != nil {
+			return nil, "", err
+		}
+		primary := h.pool.Primary()
+		if primary == nil {
+			return nil, "", errors.New("primary bot not ready")
+		}
 
-	if fwdMsg != nil {
-		if logMeta, mErr := tginternal.ExtractFileMeta(fwdMsg); mErr == nil {
-			h.resolver.Prime(logMeta)
-			meta = logMeta
+		randID, err := primary.Client.RandInt64()
+		if err != nil {
+			randID = time.Now().UnixNano()
+		}
+
+		fwdRes, err := primary.API.MessagesForwardMessages(ctx, &tg.MessagesForwardMessagesRequest{
+			FromPeer:   fromPeer,
+			ID:         []int{msg.ID},
+			RandomID:   []int64{randID},
+			ToPeer:     &tg.InputPeerChannel{ChannelID: logCh.ChannelID, AccessHash: logCh.AccessHash},
+			DropAuthor: h.cfg.GetLogDropAuthor(),
+		})
+		if err != nil {
+			return nil, "", fmt.Errorf("forward media to LOG_CHANNEL: %w", err)
+		}
+
+		var fwdMsg *tg.Message
+		logMsgID, fwdMsg, err = tginternal.ExtractForwardedMessage(fwdRes, logCh.ChannelID)
+		if err != nil {
+			return nil, "", fmt.Errorf("extract forwarded message ID: %w", err)
+		}
+
+		if fwdMsg != nil {
+			if logMeta, mErr := tginternal.ExtractFileMeta(fwdMsg); mErr == nil {
+				h.resolver.Prime(logMeta)
+				meta = logMeta
+			}
+		}
+
+		if h.catalog != nil && logMsgID > 0 {
+			indexMsg := fwdMsg
+			if indexMsg == nil {
+				cloned := *msg
+				cloned.ID = logMsgID
+				indexMsg = &cloned
+			}
+			go func(m *tg.Message) {
+				iCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				if _, iErr := h.catalog.IndexChannelMessage(iCtx, m); iErr != nil {
+					h.log.Debug("Catalog index after forward failed", zap.Int("msg_id", m.ID), zap.Error(iErr))
+				}
+			}(indexMsg)
 		}
 	}
 

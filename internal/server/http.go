@@ -29,6 +29,11 @@ type MetaLookup interface {
 	Get(ctx context.Context, msgID int) (*tginternal.FileMeta, error)
 }
 
+// ChannelMetaLookup optionally extends MetaLookup for non-primary archive channel IDs.
+type ChannelMetaLookup interface {
+	GetInChannel(ctx context.Context, channelID int64, msgID int) (*tginternal.FileMeta, error)
+}
+
 // RangeStreamer streams [start, end] bytes of a Telegram file to an io.Writer.
 type RangeStreamer interface {
 	StreamRange(ctx context.Context, w http.ResponseWriter, meta *tginternal.FileMeta, start, end int64) (int64, error)
@@ -56,6 +61,8 @@ type Server struct {
 	cacheCtrl CacheController
 	nodes     *state.NodePool
 	keepAlive *state.KeepAlivePinger
+	catalog   CatalogProvider
+	appDB     AppUserDatabase
 	loginLim  *loginLimiter
 
 	httpServer *http.Server
@@ -130,6 +137,34 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /admin/api/files", s.requireAdmin(s.handleAdminListFiles))
 	mux.HandleFunc("DELETE /admin/api/files/{msgID}", s.requireAdmin(s.handleAdminDeleteFile))
 	mux.HandleFunc("GET /admin/api/logs", s.requireAdmin(s.handleAdminLogs))
+	mux.HandleFunc("POST /admin/api/catalog/sync", s.requireAdmin(s.handleAdminCatalogSync))
+	mux.HandleFunc("GET /admin/api/catalog/sources", s.requireAdmin(s.handleAdminListCatalogSources))
+	mux.HandleFunc("POST /admin/api/catalog/sources", s.requireAdmin(s.handleAdminAddCatalogSource))
+	mux.HandleFunc("POST /admin/api/catalog/sources/{id}/sync", s.requireAdmin(s.handleAdminSyncCatalogSource))
+	mux.HandleFunc("POST /admin/api/catalog/sources/{id}/pause", s.requireAdmin(s.handleAdminPauseCatalogSource))
+	mux.HandleFunc("DELETE /admin/api/catalog/sources/{id}", s.requireAdmin(s.handleAdminDeleteCatalogSource))
+	mux.HandleFunc("GET /admin/api/app-users", s.requireAdmin(s.handleAdminListAppUsers))
+	mux.HandleFunc("POST /admin/api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
+
+	// AuroraFlix native Android catalog & sync endpoints
+	mux.HandleFunc("GET /api/app/info", s.handleAppInfo)
+	mux.HandleFunc("POST /api/app/register", s.handleAppRegister)
+	mux.HandleFunc("POST /api/app/login", s.handleAppLogin)
+	mux.HandleFunc("GET /api/app/home", s.requireApp(s.handleAppHome))
+	mux.HandleFunc("GET /api/app/catalog", s.requireApp(s.handleAppCatalog))
+	mux.HandleFunc("GET /api/app/title/{id}", s.requireApp(s.handleAppTitleDetail))
+	mux.HandleFunc("GET /api/app/thumb/{msgID}", s.requireApp(s.handleAppThumb))
+	mux.HandleFunc("POST /api/app/progress", s.requireApp(s.handleAppProgress))
+	mux.HandleFunc("DELETE /api/app/progress/{titleId}", s.requireApp(s.handleAppDeleteProgress))
+	mux.HandleFunc("POST /api/app/watchlist/{titleId}", s.requireApp(s.handleAppSetWatchlist))
+	mux.HandleFunc("DELETE /api/app/watchlist/{titleId}", s.requireApp(s.handleAppSetWatchlist))
+	mux.HandleFunc("GET /api/app/profiles", s.requireApp(s.handleAppListProfiles))
+	mux.HandleFunc("POST /api/app/profiles", s.requireApp(s.handleAppCreateProfile))
+	mux.HandleFunc("PUT /api/app/profiles/{id}", s.requireApp(s.handleAppUpdateProfile))
+	mux.HandleFunc("DELETE /api/app/profiles/{id}", s.requireApp(s.handleAppDeleteProfile))
+	mux.HandleFunc("POST /api/app/profiles/{id}/verify-pin", s.requireApp(s.handleAppVerifyProfilePIN))
+	mux.HandleFunc("POST /api/app/password", s.requireApp(s.handleAppChangePassword))
+	mux.HandleFunc("POST /api/app/sync", s.requireApp(s.handleAppSync))
 
 	s.httpServer = &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -235,6 +270,34 @@ func (s *Server) isReady() bool {
 	return s.readyFn()
 }
 
+func (s *Server) resolveTokenMeta(ctx context.Context, token, expiredMsg, invalidMsg string) (*tginternal.FileMeta, int, string) {
+	channelID, msgID, err := s.signer.VerifyWithChannel(token)
+	if err != nil {
+		if errors.Is(err, tgcrypto.ErrExpiredToken) {
+			return nil, http.StatusGone, expiredMsg
+		}
+		return nil, http.StatusForbidden, invalidMsg
+	}
+
+	var meta *tginternal.FileMeta
+	if chLookup, ok := s.metaLookup.(ChannelMetaLookup); ok && channelID > 0 {
+		meta, err = chLookup.GetInChannel(ctx, channelID, msgID)
+	} else {
+		meta, err = s.metaLookup.Get(ctx, msgID)
+	}
+	if err != nil {
+		if errors.Is(err, tginternal.ErrMessageNotFound) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
+			return nil, http.StatusNotFound, "File not found or deleted."
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, 0, ""
+		}
+		s.log.Warn("Metadata lookup failed", zap.Int64("channel_id", channelID), zap.Int("msg_id", msgID), zap.Error(err))
+		return nil, http.StatusBadGateway, "Failed to retrieve file metadata."
+	}
+	return meta, 0, ""
+}
+
 func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if isPreviewCrawler(r.UserAgent()) {
@@ -244,27 +307,12 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		s.totalRequests.Add(1)
 
 		token := r.PathValue("token")
-		msgID, err := s.signer.Verify(token)
-		if err != nil {
-			if errors.Is(err, tgcrypto.ErrExpiredToken) {
-				writeNoStoreError(w, "Download link has expired.", http.StatusGone)
-				return
-			}
-			writeNoStoreError(w, "Invalid download link.", http.StatusForbidden)
+		meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Download link has expired.", "Invalid download link.")
+		if status != 0 {
+			writeNoStoreError(w, errMsg, status)
 			return
 		}
-
-		meta, err := s.metaLookup.Get(r.Context(), msgID)
-		if err != nil {
-			if errors.Is(err, tginternal.ErrMessageNotFound) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
-				writeNoStoreError(w, "File not found or deleted.", http.StatusNotFound)
-				return
-			}
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-			s.log.Warn("Metadata lookup failed", zap.Int("msg_id", msgID), zap.Error(err))
-			writeNoStoreError(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
+		if meta == nil {
 			return
 		}
 
@@ -339,17 +387,18 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		}
 
 		if s.state != nil && br.Start == 0 {
-			s.state.IncrementDownload(msgID)
+			s.state.IncrementDownload(meta.MsgID)
 		}
 
 		written, streamErr := s.streamer.StreamRange(r.Context(), w, meta, br.Start, br.End)
 		s.bytesServed.Add(written)
 		if s.state != nil && written > 0 {
-			s.state.RecordBytesStreamed(msgID, written)
+			s.state.RecordBytesStreamed(meta.MsgID, written)
 		}
 		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
 			s.log.Warn("Stream ended with error",
-				zap.Int("msg_id", msgID),
+				zap.Int64("channel_id", meta.ChannelID),
+				zap.Int("msg_id", meta.MsgID),
 				zap.Int64("start", br.Start),
 				zap.Int64("end", br.End),
 				zap.Int64("written", written),

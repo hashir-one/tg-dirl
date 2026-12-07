@@ -86,12 +86,21 @@ func (f *TelegramFetcher) getWorker(id string) (*tginternal.Worker, bool) {
 	return nil, false
 }
 
+type ChannelChunkFetcher interface {
+	MetaForWorkerInChannel(ctx context.Context, channelID int64, msgID int, workerID string) (*tginternal.FileMeta, error)
+	RefreshMetaInChannel(ctx context.Context, channelID int64, msgID int, workerID string) (*tginternal.FileMeta, error)
+}
+
 func (f *TelegramFetcher) MetaForWorker(ctx context.Context, msgID int, workerID string) (*tginternal.FileMeta, error) {
+	return f.MetaForWorkerInChannel(ctx, 0, msgID, workerID)
+}
+
+func (f *TelegramFetcher) MetaForWorkerInChannel(ctx context.Context, channelID int64, msgID int, workerID string) (*tginternal.FileMeta, error) {
 	w, ok := f.getWorker(workerID)
 	if !ok {
 		return nil, tginternal.ErrNoHealthyWorker
 	}
-	return f.resolver.GetForWorker(ctx, msgID, w)
+	return f.resolver.GetForWorkerInChannel(ctx, channelID, msgID, w)
 }
 
 func (f *TelegramFetcher) MarkWorkerCooldown(workerID string, d time.Duration) {
@@ -107,11 +116,15 @@ func (f *TelegramFetcher) NoteFloodWait(workerID string, d time.Duration) {
 }
 
 func (f *TelegramFetcher) RefreshMeta(ctx context.Context, msgID int, workerID string) (*tginternal.FileMeta, error) {
+	return f.RefreshMetaInChannel(ctx, 0, msgID, workerID)
+}
+
+func (f *TelegramFetcher) RefreshMetaInChannel(ctx context.Context, channelID int64, msgID int, workerID string) (*tginternal.FileMeta, error) {
 	w, ok := f.getWorker(workerID)
 	if !ok {
 		return nil, tginternal.ErrNoHealthyWorker
 	}
-	return f.resolver.RefreshForWorker(ctx, msgID, w)
+	return f.resolver.RefreshForWorkerInChannel(ctx, channelID, msgID, w)
 }
 
 func (f *TelegramFetcher) FetchChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, chunkIdx int64, dst []byte) (int, error) {
@@ -259,9 +272,24 @@ func (wh *workerHolder) current() string {
 	return id
 }
 
+func metaForWorkerWithChannel(ctx context.Context, fetcher ChunkFetcher, channelID int64, msgID int, workerID string) (*tginternal.FileMeta, error) {
+	if cf, ok := fetcher.(ChannelChunkFetcher); ok && channelID > 0 {
+		return cf.MetaForWorkerInChannel(ctx, channelID, msgID, workerID)
+	}
+	return fetcher.MetaForWorker(ctx, msgID, workerID)
+}
+
+func refreshMetaWithChannel(ctx context.Context, fetcher ChunkFetcher, channelID int64, msgID int, workerID string) (*tginternal.FileMeta, error) {
+	if cf, ok := fetcher.(ChannelChunkFetcher); ok && channelID > 0 {
+		return cf.RefreshMetaInChannel(ctx, channelID, msgID, workerID)
+	}
+	return fetcher.RefreshMeta(ctx, msgID, workerID)
+}
+
 func (wh *workerHolder) failoverWithMeta(
 	ctx context.Context,
 	fetcher ChunkFetcher,
+	channelID int64,
 	msgID int,
 	failedID string,
 	cooldown time.Duration,
@@ -270,7 +298,7 @@ func (wh *workerHolder) failoverWithMeta(
 	defer wh.mu.Unlock()
 
 	if failedID != "" && wh.workerID != "" && wh.workerID != failedID && !wh.tried[wh.workerID] {
-		meta, err := fetcher.MetaForWorker(ctx, msgID, wh.workerID)
+		meta, err := metaForWorkerWithChannel(ctx, fetcher, channelID, msgID, wh.workerID)
 		if err == nil {
 			return wh.workerID, meta, true
 		}
@@ -292,7 +320,7 @@ func (wh *workerHolder) failoverWithMeta(
 		if err != nil {
 			break
 		}
-		meta, mErr := fetcher.MetaForWorker(ctx, msgID, candID)
+		meta, mErr := metaForWorkerWithChannel(ctx, fetcher, channelID, msgID, candID)
 		if mErr == nil {
 			nextID = candID
 			nextRelease = candRelease
@@ -348,12 +376,12 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 	}
 	defer wh.close()
 
-	workerMeta, err := s.fetcher.MetaForWorker(ctx, meta.MsgID, workerID)
+	workerMeta, err := metaForWorkerWithChannel(ctx, s.fetcher, meta.ChannelID, meta.MsgID, workerID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
 			return 0, fmt.Errorf("resolve worker file reference: %w", err)
 		}
-		nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, meta.MsgID, workerID, 30*time.Second)
+		nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, meta.ChannelID, meta.MsgID, workerID, 30*time.Second)
 		if !ok {
 			return 0, fmt.Errorf("resolve worker file reference: %w", err)
 		}
@@ -502,7 +530,7 @@ func (s *Streamer) loadChunk(
 	lastFileChunk int64,
 ) (chunkResult, error) {
 	curMeta := mh.get()
-	key := ChunkKey{MsgID: curMeta.MsgID, Index: chunkIdx}
+	key := ChunkKey{ChannelID: curMeta.ChannelID, MsgID: curMeta.MsgID, Index: chunkIdx}
 
 	// Cache boundary/header/tail/small-file chunks to accelerate IDM probes and media seeking
 	// without causing memcpy churn across multi-gigabyte sequential streaming.
@@ -571,10 +599,10 @@ func (s *Streamer) fetchChunkWithRetry(
 			return nil, 0, err
 		}
 
-		// Recover expired file references seamlessly via LOG_CHANNEL for this worker.
+		// Recover expired file references seamlessly via Telegram for this worker & channel.
 		if !refreshedOnce && isFileReferenceError(err) {
 			refreshedOnce = true
-			fresh, rErr := s.fetcher.RefreshMeta(ctx, curMeta.MsgID, workerID)
+			fresh, rErr := refreshMetaWithChannel(ctx, s.fetcher, curMeta.ChannelID, curMeta.MsgID, workerID)
 			if rErr == nil {
 				mh.set(fresh)
 				continue
@@ -590,7 +618,7 @@ func (s *Streamer) fetchChunkWithRetry(
 				waitDur = 500 * time.Millisecond
 			}
 			if waitDur >= minFailoverFloodWait {
-				if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.MsgID, workerID, waitDur); ok {
+				if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.ChannelID, curMeta.MsgID, workerID, waitDur); ok {
 					s.log.Warn("Worker hit FLOOD_WAIT; failed over chunk",
 						zap.String("from_worker", workerID),
 						zap.String("to_worker", nextID),

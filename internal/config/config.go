@@ -45,6 +45,13 @@ type Config struct {
 	GeneratedAdminPassword bool
 	InitialAdminPassword   string
 
+	// AuroraFlix catalog & mobile app configuration
+	TMDBAPIKey             string
+	AppAccessKey           string
+	EnableAppSignup        bool
+	DuplicateEditionPolicy string // "keep_best" (default) or "keep_all_versions"
+	AutoDeleteDuplicates   bool
+
 	// Hot-editable runtime settings (persisted to <DataDir>/settings.json and/or PostgreSQL)
 	LogDropAuthor              bool
 	OwnerIDs                   map[int64]struct{}
@@ -135,6 +142,11 @@ func Load(envFile string) (*Config, error) {
 		DataDir:                    strings.TrimSpace(os.Getenv("DATA_DIR")),
 		AdminUser:                  getEnvDefault("ADMIN_USER", "admin"),
 		AdminPassword:              strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
+		TMDBAPIKey:                 strings.TrimSpace(os.Getenv("TMDB_API_KEY")),
+		AppAccessKey:               strings.TrimSpace(os.Getenv("APP_ACCESS_KEY")),
+		EnableAppSignup:            getEnvBool("ENABLE_APP_SIGNUP", true),
+		DuplicateEditionPolicy:     strings.ToLower(getEnvDefault("DUPLICATE_EDITION_POLICY", "keep_best")),
+		AutoDeleteDuplicates:       getEnvBool("AUTO_DELETE_DUPLICATES", false),
 		TGFilePoolSize:             getEnvInt("TG_FILE_POOL_SIZE", 4),
 		StreamPrefetchChunks:       getEnvInt("STREAM_PREFETCH_CHUNKS", 4),
 		MaxInflightChunksPerWorker: getEnvInt64("MAX_INFLIGHT_CHUNKS_PER_WORKER", 16),
@@ -212,6 +224,9 @@ func Load(envFile string) (*Config, error) {
 	}
 	if cfg.WorkerRoutingMode != "mirror" && cfg.WorkerRoutingMode != "redirect" && cfg.WorkerRoutingMode != "split" && cfg.WorkerRoutingMode != "off" {
 		return nil, fmt.Errorf("invalid WORKER_ROUTING_MODE %q (expected mirror, redirect, split, or off)", cfg.WorkerRoutingMode)
+	}
+	if cfg.DuplicateEditionPolicy != "keep_best" && cfg.DuplicateEditionPolicy != "keep_all_versions" {
+		cfg.DuplicateEditionPolicy = "keep_best"
 	}
 	if cfg.TGFilePoolSize < 1 {
 		cfg.TGFilePoolSize = 1

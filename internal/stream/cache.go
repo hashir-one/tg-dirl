@@ -11,14 +11,15 @@ import (
 // ChunkSize is 1 MiB (1048576 bytes), the maximum aligned block supported by Telegram's upload.getFile.
 const ChunkSize int64 = 1048576
 
-// ChunkKey uniquely identifies a 1 MiB Telegram file chunk within a LOG_CHANNEL message.
+// ChunkKey uniquely identifies a 1 MiB Telegram file chunk within a channel message.
 type ChunkKey struct {
-	MsgID int
-	Index int64
+	ChannelID int64
+	MsgID     int
+	Index     int64
 }
 
 func (k ChunkKey) String() string {
-	return fmt.Sprintf("%d:%d", k.MsgID, k.Index)
+	return fmt.Sprintf("%d:%d:%d", k.ChannelID, k.MsgID, k.Index)
 }
 
 // BufferPool recycles 1 MiB byte slices used during transient MTProto streaming.

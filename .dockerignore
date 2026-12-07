@@ -4,5 +4,6 @@
 data/
 sessions/
 dist/
+android/
 *.session.json
 .git

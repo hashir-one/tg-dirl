@@ -533,6 +533,45 @@
           </div>
 
           <div class="card" style="margin-bottom:14px;">
+            <div class="card-title">
+              <span>AuroraFlix Catalog, TMDB &amp; App Access</span>
+              <button type="button" class="btn btn-sm btn-primary" id="syncCatalogBtn">Save Key &amp; Re-Sync Catalog</button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="sTmdbKey">TMDB API Key (v3 Key or v4 Bearer Token)</label>
+                <div style="display:flex;gap:8px;">
+                  <input id="sTmdbKey" class="input mono" type="password" placeholder="Optional — enables HD posters, backdrops, ratings &amp; genres">
+                  <button type="button" class="btn btn-sm" id="toggleTmdbBtn">Show</button>
+                </div>
+                <div class="hint">Free key from themoviedb.org. Telegram video thumbnails still work automatically when blank.</div>
+              </div>
+              <div class="field">
+                <label for="sAppAccessKey">Shared App Passcode (APP_ACCESS_KEY, optional)</label>
+                <input id="sAppAccessKey" class="input mono" type="password" placeholder="Optional shared key alongside registered viewer logins">
+              </div>
+              <div class="field">
+                <label for="sDupPolicy">Duplicate Movie Policy</label>
+                <select id="sDupPolicy">
+                  <option value="keep_best">keep_best (1 best edition per movie/episode &amp; resolution)</option>
+                  <option value="keep_all_versions">keep_all_versions (List all same-resolution files under 1 card)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Mobile App Controls</label>
+                <label class="toggle-row" style="margin-bottom:10px;">
+                  <span>Allow App User Sign-Up (Watch-Only Accounts)</span>
+                  <input id="sAppSignup" type="checkbox">
+                </label>
+                <label class="toggle-row">
+                  <span>Auto-Delete Replaced Duplicate Channel Messages</span>
+                  <input id="sAutoDeleteDups" type="checkbox">
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
             <div class="card-title"><span>Admin Login Credentials</span></div>
             <div class="form-grid">
               <div class="field">
@@ -546,6 +585,41 @@
             </div>
           </div>
         </form>
+
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title">
+            <span>Archive Channels (550k+ Multi-Channel Bulk Ingestion) <span id="tmdbPendingBadge" class="badge badge-warn" style="margin-left:8px;">TMDB Queue: 0</span></span>
+            <button type="button" class="btn btn-sm" id="refreshSourcesBtn">Refresh</button>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+            <input id="newSourceChannel" class="input mono" type="text" style="flex:1;min-width:240px;" placeholder="-1001234567890 or @channel_username (Add cluster bots as Admins first)">
+            <button type="button" class="btn btn-primary" id="addSourceBtn">Add &amp; Start Scan</button>
+          </div>
+          <div class="hint" style="margin-bottom:12px;">Stage 1 scans newest-to-oldest (100 msgs/batch, resumable cursor) so newest movies go live immediately without waiting for TMDB. Stage 2 enriches metadata &amp; posters in the background.</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Channel</th><th>ID</th><th>Status</th><th>Scan Progress</th><th>Indexed Files</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="catalogSourcesTable"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title">
+            <span>AuroraFlix Viewer Accounts (App-Only, No Admin Access)</span>
+            <button type="button" class="btn btn-sm" id="refreshAppUsersBtn">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Username</th><th>Display Name</th><th>Status</th><th>Last Login</th><th>Action</th></tr>
+              </thead>
+              <tbody id="appUsersTable"></tbody>
+            </table>
+          </div>
+        </div>
 
         <div class="card">
           <div class="card-title"><span>Bootstrap / Container Configuration (Env)</span></div>
@@ -723,6 +797,7 @@
         clearInterval(pollTimer);
         pollTimer = setInterval(() => {
           loadOverview();
+          if (currentTab === 'settings') loadCatalogSources();
           if (currentTab === 'logs') loadLogs();
           if (currentTab === 'files') loadFiles();
         }, 2500);
@@ -1023,9 +1098,16 @@
           document.getElementById('sKeepAliveWorkers').checked = !!rt.keepalive_include_workers;
           document.getElementById('sKeepAliveInterval').value = rt.keepalive_interval_sec || 240;
           document.getElementById('sKeepAliveURLs').value = (rt.keepalive_urls || []).join('\n');
+          document.getElementById('sTmdbKey').value = rt.tmdb_api_key || '';
+          document.getElementById('sAppAccessKey').value = rt.app_access_key || '';
+          document.getElementById('sDupPolicy').value = rt.duplicate_edition_policy || 'keep_best';
+          document.getElementById('sAppSignup').checked = !!rt.enable_app_signup;
+          document.getElementById('sAutoDeleteDups').checked = !!rt.auto_delete_duplicates;
           document.getElementById('sAdminUser').value = d.boot.admin_user || 'admin';
           document.getElementById('sAdminPass').value = '';
           document.getElementById('envExportText').value = d.env_export || '';
+          loadAppUsers();
+          loadCatalogSources();
 
           const bBody = document.getElementById('bootSummaryTable');
           bBody.innerHTML = '';
@@ -1080,6 +1162,11 @@
           keepalive_include_workers: document.getElementById('sKeepAliveWorkers').checked,
           keepalive_interval_sec: Number(document.getElementById('sKeepAliveInterval').value),
           keepalive_urls: document.getElementById('sKeepAliveURLs').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
+          tmdb_api_key: document.getElementById('sTmdbKey').value.trim(),
+          app_access_key: document.getElementById('sAppAccessKey').value.trim(),
+          duplicate_edition_policy: document.getElementById('sDupPolicy').value,
+          enable_app_signup: document.getElementById('sAppSignup').checked,
+          auto_delete_duplicates: document.getElementById('sAutoDeleteDups').checked,
           admin_user: document.getElementById('sAdminUser').value.trim(),
         };
         const newPw = document.getElementById('sAdminPass').value;
@@ -1231,6 +1318,165 @@
       }
       document.getElementById('refreshLogsBtn').addEventListener('click', loadLogs);
       document.getElementById('logLevelFilter').addEventListener('change', loadLogs);
+
+      document.getElementById('toggleTmdbBtn').addEventListener('click', () => {
+        const inp = document.getElementById('sTmdbKey');
+        const btn = document.getElementById('toggleTmdbBtn');
+        const isPw = inp.type === 'password';
+        inp.type = isPw ? 'text' : 'password';
+        btn.textContent = isPw ? 'Hide' : 'Show';
+      });
+
+      document.getElementById('syncCatalogBtn').addEventListener('click', async () => {
+        try {
+          const patch = {
+            tmdb_api_key: document.getElementById('sTmdbKey').value.trim(),
+            duplicate_edition_policy: document.getElementById('sDupPolicy').value,
+            enable_app_signup: document.getElementById('sAppSignup').checked,
+            auto_delete_duplicates: document.getElementById('sAutoDeleteDups').checked,
+          };
+          await api('/admin/api/settings', { method: 'PUT', body: JSON.stringify(patch) });
+          showToast('Saved TMDB key! Scanning LOG_CHANNEL...');
+          const res = await api('/admin/api/catalog/sync?full=1', { method: 'POST' });
+          const sum = res.summary || {};
+          showToast(`Catalog synced: ${sum.indexed || 0} indexed, ${sum.duplicates || 0} deduped`);
+        } catch (err) {
+          showToast('Error: ' + err.message);
+        }
+      });
+
+      async function loadAppUsers() {
+        try {
+          const d = await api('/admin/api/app-users');
+          const tbody = document.getElementById('appUsersTable');
+          tbody.innerHTML = '';
+          const users = d.users || [];
+          if (!users.length) {
+            const tr = document.createElement('tr');
+            const td = el('td', 'No registered app viewer accounts yet.');
+            td.colSpan = 5;
+            td.style.color = 'var(--muted)';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+          }
+          users.forEach((u) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(el('td', u.username, 'mono'));
+            tr.appendChild(el('td', u.display_name || u.username));
+            const stTd = document.createElement('td');
+            const badge = el('span', u.disabled ? 'Disabled' : 'Active', 'badge ' + (u.disabled ? 'bad' : 'ok'));
+            stTd.appendChild(badge);
+            tr.appendChild(stTd);
+            tr.appendChild(el('td', u.last_login_at ? new Date(u.last_login_at).toLocaleString() : '-'));
+            const actTd = document.createElement('td');
+            const btn = el('button', u.disabled ? 'Enable' : 'Disable', 'btn btn-sm ' + (u.disabled ? 'btn-primary' : 'btn-danger'));
+            btn.type = 'button';
+            btn.addEventListener('click', async () => {
+              await api(`/admin/api/app-users/${encodeURIComponent(u.username)}/toggle`, {
+                method: 'POST',
+                body: JSON.stringify({ disabled: !u.disabled }),
+              });
+              loadAppUsers();
+            });
+            actTd.appendChild(btn);
+            tr.appendChild(actTd);
+            tbody.appendChild(tr);
+          });
+        } catch (_) {}
+      }
+      document.getElementById('refreshAppUsersBtn').addEventListener('click', loadAppUsers);
+
+      async function loadCatalogSources() {
+        try {
+          const d = await api('/admin/api/catalog/sources');
+          const pending = Number(d.tmdb_pending || 0);
+          const badge = document.getElementById('tmdbPendingBadge');
+          badge.textContent = `TMDB Queue: ${pending.toLocaleString()}`;
+          badge.className = 'badge ' + (pending > 0 ? 'badge-warn' : 'badge-ok');
+
+          const tbody = document.getElementById('catalogSourcesTable');
+          tbody.innerHTML = '';
+          const sources = d.sources || [];
+          if (!sources.length) {
+            const tr = document.createElement('tr');
+            const td = el('td', 'No extra archive channels added yet. Add cluster bots as Admins to your private channel, then paste its -100 ID above.');
+            td.colSpan = 6;
+            td.style.color = 'var(--muted)';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+          }
+          sources.forEach((src) => {
+            const tr = document.createElement('tr');
+            const titleTxt = src.title || src.channel_ref || ('Channel ' + src.channel_id);
+            tr.appendChild(el('td', src.last_error ? `${titleTxt} (${src.last_error})` : titleTxt));
+            tr.appendChild(el('td', String(src.channel_id), 'mono'));
+            const stTd = document.createElement('td');
+            const stCls = src.status === 'completed' ? 'badge-ok' : (src.status === 'error' ? 'badge-err' : 'badge-warn');
+            stTd.appendChild(el('span', src.status || 'idle', 'badge ' + stCls));
+            tr.appendChild(stTd);
+
+            let progTxt = 'Pending';
+            if (src.max_msg_id > 0) {
+              const scanned = src.status === 'completed' ? src.max_msg_id : Math.max(0, src.max_msg_id - src.scan_cursor);
+              const pct = Math.min(100, Math.round((scanned * 100) / src.max_msg_id));
+              progTxt = `${scanned.toLocaleString()} / ${src.max_msg_id.toLocaleString()} (${pct}%)`;
+            }
+            tr.appendChild(el('td', progTxt, 'mono'));
+            tr.appendChild(el('td', Number(src.indexed_files || 0).toLocaleString(), 'mono'));
+
+            const actTd = document.createElement('td');
+            const scanBtn = el('button', src.status === 'scanning' ? 'Scanning...' : (src.scan_cursor > 0 ? 'Resume' : 'Scan'), 'btn btn-sm btn-primary');
+            scanBtn.type = 'button';
+            scanBtn.disabled = src.status === 'scanning';
+            scanBtn.addEventListener('click', async () => {
+              await api(`/admin/api/catalog/sources/${src.source_id}/sync`, { method: 'POST' });
+              showToast('Started/resumed channel scan');
+              loadCatalogSources();
+            });
+            const pauseBtn = el('button', 'Pause', 'btn btn-sm');
+            pauseBtn.type = 'button';
+            pauseBtn.style.marginLeft = '4px';
+            pauseBtn.disabled = src.status !== 'scanning';
+            pauseBtn.addEventListener('click', async () => {
+              await api(`/admin/api/catalog/sources/${src.source_id}/pause`, { method: 'POST' });
+              showToast('Paused channel scan cleanly');
+              loadCatalogSources();
+            });
+            const rmBtn = el('button', 'Remove', 'btn btn-sm btn-danger');
+            rmBtn.type = 'button';
+            rmBtn.style.marginLeft = '4px';
+            rmBtn.addEventListener('click', async () => {
+              if (!confirm(`Remove archive channel "${titleTxt}" and its indexed catalog entries?`)) return;
+              await api(`/admin/api/catalog/sources/${src.source_id}`, { method: 'DELETE' });
+              showToast('Removed archive channel');
+              loadCatalogSources();
+            });
+            actTd.append(scanBtn, pauseBtn, rmBtn);
+            tr.appendChild(actTd);
+            tbody.appendChild(tr);
+          });
+        } catch (_) {}
+      }
+      document.getElementById('refreshSourcesBtn').addEventListener('click', loadCatalogSources);
+      document.getElementById('addSourceBtn').addEventListener('click', async () => {
+        const inp = document.getElementById('newSourceChannel');
+        const chRef = inp.value.trim();
+        if (!chRef) {
+          showToast('Enter channel ID (-100...) or @username');
+          return;
+        }
+        try {
+          showToast('Resolving private channel with Telegram bots...');
+          await api('/admin/api/catalog/sources', { method: 'POST', body: JSON.stringify({ channel: chRef }) });
+          inp.value = '';
+          showToast('Archive channel added & Stage-1 scan started!');
+          loadCatalogSources();
+        } catch (err) {
+          showToast('Error: ' + err.message);
+        }
+      });
 
       // Probe active session on load.
       api('/admin/api/overview').then(() => showApp()).catch(() => showLogin());

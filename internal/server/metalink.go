@@ -1,16 +1,13 @@
 package server
 
 import (
-	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
 	tgcrypto "tg-dirl/internal/crypto"
-	tginternal "tg-dirl/internal/tg"
 )
 
 type metalinkV4 struct {
@@ -66,26 +63,12 @@ func (s *Server) handleMetalink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token := r.PathValue("token")
-	msgID, err := s.signer.Verify(token)
-	if err != nil {
-		if errors.Is(err, tgcrypto.ErrExpiredToken) {
-			writeNoStoreError(w, "Metalink has expired.", http.StatusGone)
-			return
-		}
-		writeNoStoreError(w, "Invalid download token.", http.StatusForbidden)
+	meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Metalink has expired.", "Invalid download token.")
+	if status != 0 {
+		writeNoStoreError(w, errMsg, status)
 		return
 	}
-
-	meta, err := s.metaLookup.Get(r.Context(), msgID)
-	if err != nil {
-		if errors.Is(err, tginternal.ErrMessageNotFound) || errors.Is(err, tginternal.ErrUnsupportedMedia) {
-			writeNoStoreError(w, "File not found or deleted.", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, context.Canceled) {
-			return
-		}
-		writeNoStoreError(w, "Failed to retrieve file metadata.", http.StatusBadGateway)
+	if meta == nil {
 		return
 	}
 
