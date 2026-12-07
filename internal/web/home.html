@@ -49,7 +49,12 @@
     }
 
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; background: var(--bg); }
+    html, body {
+      max-width: 100%;
+      overflow-x: clip;
+      background: var(--bg);
+    }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
       min-height: 100vh;
@@ -57,7 +62,6 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Inter, sans-serif;
       background: var(--bg);
       line-height: 1.5;
-      overflow-x: hidden;
       transition: background-color 0.25s ease, color 0.25s ease;
     }
 
@@ -123,8 +127,8 @@
       100% { transform: translate3d(-26px, 42px, 0) scale(0.96); }
     }
 
-    .app-shell { position: relative; z-index: 1; }
-    .container { max-width: 1240px; margin: 0 auto; padding: 0 22px; }
+    .app-shell { position: relative; z-index: 1; max-width: 100%; overflow-x: clip; }
+    .container { max-width: 1240px; width: 100%; margin: 0 auto; padding: 0 20px; }
     a { color: inherit; text-decoration: none; }
 
     /* Glass Header */
@@ -344,9 +348,12 @@
     .hero { padding: 44px 0 32px; }
     .hero-grid {
       display: grid;
-      grid-template-columns: 1.08fr 0.92fr;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
       gap: 34px;
       align-items: stretch;
+    }
+    .hero-left, .glass-panel, .spotlight-card {
+      min-width: 0;
     }
     .hero-left {
       display: flex;
@@ -882,6 +889,9 @@
       .top-nav { display: none; }
     }
     @media (max-width: 600px) {
+      .container { padding: 0 16px; }
+      .ver-pill { display: none; }
+      .btn-dl-compact { padding: 0 11px; font-size: 0.78rem; }
       .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
       .cta-group > a, .cta-group > span { width: 100%; justify-content: center; }
       .hide-sm { display: none; }
@@ -1156,6 +1166,15 @@
         return String(s || '');
       }
 
+      function compactQuality(label) {
+        const up = String(label || '').toUpperCase();
+        if (up.includes('2160') || up.includes('4K')) return '4K';
+        if (up.includes('1080')) return '1080p';
+        if (up.includes('720')) return '720p';
+        if (up.includes('480')) return '480p';
+        return String(label || '').split('•')[0].trim();
+      }
+
       function renderUpdatesDOM() {
         const list = filteredUpdates();
         const grid = document.getElementById('updatesGrid');
@@ -1202,10 +1221,11 @@
           tp.className = 'p-pill';
           tp.textContent = item.media_type === 'series' ? 'Series' : 'Movie';
           top.appendChild(tp);
-          if (item.quality_label) {
+          const qShort = compactQuality(item.quality_label);
+          if (qShort) {
             const q = document.createElement('span');
             q.className = 'p-pill gold';
-            q.textContent = item.quality_label;
+            q.textContent = qShort;
             top.appendChild(q);
           }
           card.appendChild(top);

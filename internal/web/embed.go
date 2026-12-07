@@ -244,8 +244,8 @@ func RenderHomeHTML(d HomeViewData) string {
 			artHTML = `<img class="poster-img" loading="lazy" alt="` + html.EscapeString(item.Title) + `" src="` + html.EscapeString(item.PosterURL) + `">`
 		}
 		qBadge := ""
-		if item.QualityLabel != "" {
-			qBadge = `<span class="p-pill gold">` + html.EscapeString(item.QualityLabel) + `</span>`
+		if qShort := compactQualityBadge(item.QualityLabel); qShort != "" {
+			qBadge = `<span class="p-pill gold">` + html.EscapeString(qShort) + `</span>`
 		}
 		yrTxt := ""
 		if item.Year > 0 {
@@ -323,6 +323,28 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__JS_INITIAL_UPDATES__", string(jsUpdates),
 	)
 	return replacer.Replace(homeTemplateHTML)
+}
+
+func compactQualityBadge(label string) string {
+	up := strings.ToUpper(strings.TrimSpace(label))
+	if up == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(up, "2160"), strings.Contains(up, "4K"):
+		return "4K"
+	case strings.Contains(up, "1080"):
+		return "1080p"
+	case strings.Contains(up, "720"):
+		return "720p"
+	case strings.Contains(up, "480"):
+		return "480p"
+	default:
+		if idx := strings.Index(label, "•"); idx > 0 {
+			return strings.TrimSpace(label[:idx])
+		}
+		return strings.TrimSpace(label)
+	}
 }
 
 func monogram2(title string) string {
