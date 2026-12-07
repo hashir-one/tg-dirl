@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Vault Hex Bezel Silhouette (evenOdd ring for Android 13+ Material You theming) -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,23.5 L80.5,38.8 L80.5,69.2 L54,84.5 L27.5,69.2 L27.5,38.8 Z M54,29.5 L75.3,41.8 L75.3,66.2 L54,78.5 L32.7,66.2 L32.7,41.8 Z" />
+
+    <!-- Centered Play Prism Core -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M45.5,38.8 L70.8,54 L45.5,69.2 Z" />
+</vector>

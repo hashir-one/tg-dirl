@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>__FILENAME__ — __BRAND__</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23f8e08e'/%3E%3Cstop offset='50%25' stop-color='%23d4af37'/%3E%3Cstop offset='100%25' stop-color='%238c6512'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%2308080b' stroke='url(%23g)' stroke-width='3'/%3E%3Cpath d='M25 19l22 13-22 13V19z' fill='url(%23g)'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3ClinearGradient id='gB' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFF5CE'/%3E%3Cstop offset='50%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%2387610F'/%3E%3C/linearGradient%3E%3ClinearGradient id='gT' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFF7D6'/%3E%3Cstop offset='100%25' stop-color='%23D4AF37'/%3E%3C/linearGradient%3E%3ClinearGradient id='gD' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%23825D0D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='%2307070B'/%3E%3Cpath d='M54 21L82 37.2V70.8L54 87L26 70.8V37.2Z' fill='%23101016' stroke='url(%23gB)' stroke-width='4' stroke-linejoin='round'/%3E%3Cpath d='M45 38.5L71.5 54H45Z' fill='url(%23gT)'/%3E%3Cpath d='M45 54H71.5L45 69.5Z' fill='url(%23gD)'/%3E%3C/svg%3E">
   <meta name="description" content="__SIZE__ • __MIME__ • High-speed streaming & download">
   <meta property="og:title" content="__FILENAME__">
   <meta property="og:description" content="Size: __SIZE__ (__MIME__) — __BRAND__">
@@ -130,7 +130,7 @@
       box-shadow: 0 6px 20px rgba(212, 175, 55, 0.22), inset 0 1px 0 rgba(255, 232, 163, 0.3);
       flex-shrink: 0;
     }
-    .brand-logo svg { width: 18px; height: 18px; }
+    .brand-logo svg { width: 24px; height: 24px; }
     .brand-name {
       white-space: nowrap;
       overflow: hidden;
@@ -651,9 +651,15 @@
   <header class="topbar">
     <a class="brand" href="/">
       <span class="brand-logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none">
-          <defs><linearGradient id="brandGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#f8e396"/><stop offset="55%" stop-color="#d4af37"/><stop offset="100%" stop-color="#a17816"/></linearGradient></defs>
-          <path d="M8 5.5v13l11-6.5-11-6.5z" fill="url(#brandGold)"/>
+        <svg viewBox="0 0 108 108" fill="none">
+          <defs>
+            <linearGradient id="watchVaultRim" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FFF5CE"/><stop offset="50%" stop-color="#D4AF37"/><stop offset="100%" stop-color="#87610F"/></linearGradient>
+            <linearGradient id="watchVaultTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FFF7D6"/><stop offset="100%" stop-color="#D4AF37"/></linearGradient>
+            <linearGradient id="watchVaultBot" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#D4AF37"/><stop offset="100%" stop-color="#825D0D"/></linearGradient>
+          </defs>
+          <path d="M54 14L88.6 34V74L54 94L19.4 74V34Z" fill="#0E0E14" stroke="url(#watchVaultRim)" stroke-width="4.5" stroke-linejoin="round"/>
+          <path d="M44 35.5L74 54H44Z" fill="url(#watchVaultTop)"/>
+          <path d="M44 54H74L44 72.5Z" fill="url(#watchVaultBot)"/>
         </svg>
       </span>
       <span class="brand-name">__BRAND__</span>

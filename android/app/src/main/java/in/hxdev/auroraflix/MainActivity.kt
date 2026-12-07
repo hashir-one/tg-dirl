@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -26,7 +27,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import `in`.hxdev.auroraflix.data.download.OfflineStatus
+import `in`.hxdev.auroraflix.di.AppContainer
 import `in`.hxdev.auroraflix.ui.components.AuroraBottomNavBar
+import `in`.hxdev.auroraflix.ui.components.AuroraSplashOverlay
 import `in`.hxdev.auroraflix.ui.screens.DetailScreen
 import `in`.hxdev.auroraflix.ui.screens.DownloadsScreen
 import `in`.hxdev.auroraflix.ui.screens.HomeScreen
@@ -36,12 +39,48 @@ import `in`.hxdev.auroraflix.ui.screens.ProfilePickerScreen
 import `in`.hxdev.auroraflix.ui.screens.SearchScreen
 import `in`.hxdev.auroraflix.ui.theme.AuroraFlixTheme
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
+import androidx.navigation.NavHostController
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withTimeoutOrNull
+
+private object AuroraLaunchSession {
+    var splashCompleted = false
+}
+
+private suspend fun syncProfilesAndRoute(
+    container: AppContainer,
+    navController: NavHostController,
+    timeoutMs: Long,
+): Boolean {
+    val resp = withTimeoutOrNull(timeoutMs) {
+        container.apiClient.getProfiles().getOrNull()
+    } ?: return false
+
+    val list = resp.profiles
+    val curId = container.userPreferences.current.activeProfileId
+    val matched = list.firstOrNull { it.id == curId } ?: list.firstOrNull()
+    if (matched != null) {
+        container.userPreferences.setActiveProfile(matched.id, matched.name, matched.avatarId, matched.isKids)
+    }
+    if (list.size >= 2) {
+        navController.navigate("profiles") {
+            launchSingleTop = true
+        }
+        return true
+    }
+    return false
+}
 
 class MainActivity : ComponentActivity() {
     private var inPipState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { provider ->
+            provider.remove()
+        }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
@@ -72,22 +111,29 @@ class MainActivity : ComponentActivity() {
                     it.status == OfflineStatus.DOWNLOADING || it.status == OfflineStatus.QUEUED
                 }
 
-                var hasCheckedProfilesOnLaunch by remember { mutableStateOf(false) }
+                var hasCheckedProfilesOnLaunch by remember { mutableStateOf(AuroraLaunchSession.splashCompleted) }
+                var showSplashOverlay by remember { mutableStateOf(!AuroraLaunchSession.splashCompleted) }
+                val isInitialLoggedIn = remember(startDest) { startDest == "home" }
 
-                LaunchedEffect(currentBaseRoute) {
-                    if (currentBaseRoute == "home" && !hasCheckedProfilesOnLaunch) {
-                        hasCheckedProfilesOnLaunch = true
-                        container.apiClient.getProfiles().onSuccess { resp ->
-                            val list = resp.profiles
-                            val curId = container.userPreferences.current.activeProfileId
-                            val matched = list.firstOrNull { it.id == curId } ?: list.firstOrNull()
-                            if (matched != null) {
-                                container.userPreferences.setActiveProfile(matched.id, matched.name, matched.avatarId, matched.isKids)
-                            }
-                            if (list.size >= 2) {
-                                navController.navigate("profiles")
+                LaunchedEffect(showSplashOverlay) {
+                    if (showSplashOverlay) {
+                        val minShowcaseJob = async { delay(950L) }
+                        if (isInitialLoggedIn && !hasCheckedProfilesOnLaunch) {
+                            hasCheckedProfilesOnLaunch = true
+                            if (syncProfilesAndRoute(container, navController, timeoutMs = 2200L)) {
+                                delay(50L)
                             }
                         }
+                        minShowcaseJob.await()
+                        AuroraLaunchSession.splashCompleted = true
+                        showSplashOverlay = false
+                    }
+                }
+
+                LaunchedEffect(currentBaseRoute) {
+                    if (currentBaseRoute == "home" && !hasCheckedProfilesOnLaunch && !showSplashOverlay) {
+                        hasCheckedProfilesOnLaunch = true
+                        syncProfilesAndRoute(container, navController, timeoutMs = 5000L)
                     }
                 }
 
@@ -101,8 +147,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Scaffold(
-                    containerColor = ObsidianBg,
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        containerColor = ObsidianBg,
                     bottomBar = {
                         if (showBottomBar) {
                             AuroraBottomNavBar(
@@ -285,6 +332,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    }
+
+                    AuroraSplashOverlay(visible = showSplashOverlay)
                 }
             }
         }
