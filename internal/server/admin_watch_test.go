@@ -102,7 +102,19 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 	if !strings.Contains(body, "https://example.test/stream/"+tok) || !strings.Contains(body, "https://example.test/dl/"+tok) {
 		t.Fatalf("expected absolute stream and download links in /watch output")
 	}
-	for _, want := range []string{`data:image/svg+xml`, `pill-ext">MKV<`, `Cluster Pool (9 worker bots`, `VLC Player`, `MX Player Pro`} {
+	for _, want := range []string{
+		`data:image/svg+xml`,
+		`viewport-fit=cover`,
+		`#d4af37`,
+		`pill-ext">MKV<`,
+		`Cluster Pool (9 worker bots`,
+		`id="playerSource"`,
+		`id="seekBackBtn"`,
+		`id="seekFwdBtn"`,
+		`id="speedBtn"`,
+		`VLC Player`,
+		`MX Player Pro`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected %q in redesigned /watch output", want)
 		}
