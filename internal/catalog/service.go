@@ -220,6 +220,9 @@ func (s *Service) FindExistingForUpload(ctx context.Context, meta *tginternal.Fi
 	}
 
 	parsed := ParseMedia(meta.FileName, meta.Caption, meta.Width, meta.Height, meta.DurationSec)
+	if meta.Size > 0 && meta.Size < minPlayableVideoBytes {
+		parsed.IsSample = true
+	}
 	keys := []string{parsed.FallbackKey}
 	if tmMeta, _ := s.tmdb.Search(ctx, s.tmdbKey(), parsed); tmMeta != nil && tmMeta.TMDBID > 0 {
 		keys = append(keys, fmt.Sprintf("tmdb:%s:%d", parsed.MediaType, tmMeta.TMDBID))
@@ -262,6 +265,8 @@ func (s *Service) FindExistingForUpload(ctx context.Context, meta *tginternal.Fi
 func (s *Service) IndexChannelMessage(ctx context.Context, msg *tg.Message) (*db.UpsertCatalogResult, error) {
 	return s.IndexChannelMessageInChannel(ctx, 0, msg, false)
 }
+
+const minPlayableVideoBytes int64 = 2 * 1024 * 1024 // Ignore corrupt < 2 MiB stubs when selecting best playable edition
 
 // IndexChannelMessageInChannel parses and stores a message from channelID (0 = primary LOG_CHANNEL).
 // When fastBulk is true (Stage-1 550k+ backfill), synchronous TMDB calls and eager thumb downloads are
@@ -309,6 +314,9 @@ func (s *Service) IndexChannelMessageInChannel(ctx context.Context, channelID in
 	}
 
 	parsed := ParseMedia(meta.FileName, meta.Caption, meta.Width, meta.Height, meta.DurationSec)
+	if meta.Size > 0 && meta.Size < minPlayableVideoBytes {
+		parsed.IsSample = true
+	}
 	title := db.CatalogTitle{
 		CanonicalKey:   parsed.CanonicalKey,
 		MediaType:      parsed.MediaType,

@@ -519,3 +519,30 @@ func TestMultiChannelFastBulkAndStage2TMDB(t *testing.T) {
 		t.Fatalf("expected lazy Stage-2 TMDB enrichment, hits=%d title=%+v", tmdbHits, extras.Detail.Title)
 	}
 }
+
+func TestIndexFlagsTinyCorruptStubAsSample(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), DuplicateEditionPolicy: "keep_best"}
+	store := newFakeCatalogStore()
+	svc := NewService(cfg, nil, store, nil, nil)
+	ctx := context.Background()
+
+	stubMsg := &tg.Message{
+		ID: 549972,
+		Media: &tg.MessageMediaDocument{
+			Video: true,
+			Document: &tg.Document{
+				ID: 11223344, MimeType: "video/x-matroska", Size: 2,
+				Attributes: []tg.DocumentAttributeClass{
+					&tg.DocumentAttributeFilename{FileName: "Khel.Khel.Mein.2024.1080p.WEB-DL.mkv"},
+				},
+			},
+		},
+	}
+	if _, err := svc.IndexChannelMessageInChannel(ctx, 2425607950, stubMsg, true); err != nil {
+		t.Fatalf("unexpected error indexing stub: %v", err)
+	}
+	indexed, ok := store.filesByMsg[549972]
+	if !ok || !indexed.IsSample {
+		t.Fatalf("expected < 2 MiB stub video to be flagged IsSample=true, got %+v ok=%v", indexed, ok)
+	}
+}

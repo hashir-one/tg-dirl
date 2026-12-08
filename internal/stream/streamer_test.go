@@ -286,3 +286,52 @@ func (f *floodMultiFetcher) FetchChunk(ctx context.Context, workerID string, met
 	f.mu.Unlock()
 	return f.mockChunkFetcher.FetchChunk(ctx, workerID, meta, chunkIdx, dst)
 }
+
+type subChunkMockFetcher struct {
+	*mockChunkFetcher
+	subCalls int
+	fullHits int
+}
+
+func (s *subChunkMockFetcher) FetchChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, chunkIdx int64, dst []byte) (int, error) {
+	s.mu.Lock()
+	s.fullHits++
+	s.mu.Unlock()
+	return s.mockChunkFetcher.FetchChunk(ctx, workerID, meta, chunkIdx, dst)
+}
+
+func (s *subChunkMockFetcher) FetchSubChunk(_ context.Context, _ string, meta *tginternal.FileMeta, offset int64, limit int, dst []byte) (int, error) {
+	s.mu.Lock()
+	s.subCalls++
+	s.mu.Unlock()
+	n := int64(limit)
+	if offset+n > meta.Size {
+		n = meta.Size - offset
+	}
+	for i := int64(0); i < n; i++ {
+		dst[i] = deterministicByte(offset + i)
+	}
+	return int(n), nil
+}
+
+func TestStreamRangeSubChunkFastPathForSmallProbes(t *testing.T) {
+	const totalSize int64 = 4 * ChunkSize
+	base := &mockChunkFetcher{fileSize: totalSize, failFileRefOn: -1, floodWaitOn: -1}
+	sf := &subChunkMockFetcher{mockChunkFetcher: base}
+	s := NewStreamer(&config.Config{StreamPrefetchChunks: 3, ChunkCacheMB: 8}, zap.NewNop(), sf)
+
+	var out bytes.Buffer
+	written, err := s.StreamRange(context.Background(), &out, &tginternal.FileMeta{
+		MsgID: 777,
+		Size:  totalSize,
+	}, 1024, 65535)
+	if err != nil {
+		t.Fatalf("sub-chunk StreamRange failed: %v", err)
+	}
+	if written != 65536-1024 || !bytes.Equal(out.Bytes(), expectedSlice(1024, 65535)) {
+		t.Fatalf("sub-chunk payload mismatch: written=%d", written)
+	}
+	if sf.subCalls != 1 || sf.fullHits != 0 {
+		t.Fatalf("expected 1 sub-chunk fetch and 0 full-chunk fetches, got sub=%d full=%d", sf.subCalls, sf.fullHits)
+	}
+}

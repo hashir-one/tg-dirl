@@ -86,9 +86,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,11 +125,13 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import `in`.hxdev.auroraflix.data.download.OfflineDownloadManager
 import `in`.hxdev.auroraflix.data.local.UserPreferences
 import `in`.hxdev.auroraflix.data.model.CatalogEpisodeGroupDto
@@ -214,6 +218,8 @@ fun PlayerScreen(
 
     var nextPromptDismissedForMsg by remember { mutableIntStateOf(0) }
     var nextCountdownSec by remember { mutableIntStateOf(8) }
+    val failedEditionIds = remember { mutableStateListOf<Int>() }
+    var autoFallbackAttempted by remember { mutableStateOf(false) }
 
     val offlineRecord = remember(currentMsgId) { downloadManager.getCompletedItem(currentMsgId) }
 
@@ -257,13 +263,28 @@ fun PlayerScreen(
     }
 
     val exoPlayer = remember(context) {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        val codecSelector = MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
+            val primary = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecure, requiresTunneling)
+            if (mimeType == MimeTypes.VIDEO_DOLBY_VISION) {
+                val hevcFallback = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    MimeTypes.VIDEO_H265,
+                    requiresSecure,
+                    requiresTunneling,
+                )
+                (primary + hevcFallback).distinctBy { it.name }
+            } else {
+                primary
+            }
+        }
+        val renderersFactory = NextRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(codecSelector)
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 60_000, 2_500, 5_000)
+            .setBufferDurationsMs(15_000, 60_000, 900, 1_800)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -381,6 +402,20 @@ fun PlayerScreen(
         }
     }
 
+    val currentEpisodeEditions = remember(detail, activeFile) {
+        val f = activeFile ?: return@remember emptyList()
+        if (detail?.seasons.orEmpty().isNotEmpty() && f.season > 0) {
+            detail?.seasons.orEmpty()
+                .flatMap { it.episodes }
+                .firstOrNull { it.season == f.season && it.episode == f.episode }
+                ?.editions.orEmpty()
+        } else {
+            detail?.files.orEmpty()
+        }
+    }
+    val latestEpisodeEditions by rememberUpdatedState(currentEpisodeEditions)
+    val latestActiveFile by rememberUpdatedState(activeFile)
+
     // Player listener & automatic Preferred Audio selection
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
@@ -422,6 +457,26 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 buffering = false
+                val failedId = latestActiveFile?.msgId ?: currentMsgId
+                if (failedId > 0 && failedId !in failedEditionIds) {
+                    failedEditionIds.add(failedId)
+                }
+                val isDecoderErr = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                val altEdition = pickCompatibleEdition(latestEpisodeEditions, failedId, failedEditionIds)
+                if (isDecoderErr && altEdition != null && !autoFallbackAttempted) {
+                    autoFallbackAttempted = true
+                    errorMsg = null
+                    buffering = true
+                    val keepPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    pendingSeekMs = if (keepPos > 2000L) keepPos else 0L
+                    currentMsgId = altEdition.msgId
+                    appliedPreferredAudioForMsg = 0
+                    return
+                }
                 errorMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: "Playback failed"
             }
         }
@@ -513,18 +568,6 @@ fun PlayerScreen(
             }
         }
     }
-    val currentEpisodeEditions = remember(detail, activeFile) {
-        val f = activeFile ?: return@remember emptyList()
-        if (detail?.seasons.orEmpty().isNotEmpty() && f.season > 0) {
-            detail?.seasons.orEmpty()
-                .flatMap { it.episodes }
-                .firstOrNull { it.season == f.season && it.episode == f.episode }
-                ?.editions.orEmpty()
-        } else {
-            detail?.files.orEmpty()
-        }
-    }
-
     val nearEndForNext = nextEpisodePair != null &&
         nextPromptDismissedForMsg != currentMsgId &&
         (playbackEnded || (durationMs > 60_000L && positionMs >= durationMs - 14_000L))
@@ -713,8 +756,9 @@ fun PlayerScreen(
             )
         }
 
-        // Error Card
+        // Error Card with Compatible Edition Switcher & External Player Escape Hatch
         errorMsg?.let { err ->
+            val altEdition = pickCompatibleEdition(currentEpisodeEditions, currentMsgId, failedEditionIds)
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -733,12 +777,30 @@ fun PlayerScreen(
                     Button(
                         onClick = {
                             errorMsg = null
+                            buffering = true
                             exoPlayer.prepare()
                             exoPlayer.playWhenReady = true
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = GoldInk),
                     ) {
                         Text("Retry", fontWeight = FontWeight.Bold)
+                    }
+                    if (altEdition != null) {
+                        Button(
+                            onClick = {
+                                errorMsg = null
+                                buffering = true
+                                val keepPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                switchToEpisode(altEdition, if (keepPos > 2000L) keepPos else 0L)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ObsidianElevated, contentColor = GoldBright),
+                            border = BorderStroke(1.dp, GoldBright),
+                        ) {
+                            Text(
+                                "Try ${altEdition.resolution.ifBlank { "Alt" }}",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                     activeFile?.let { file ->
                         if (file.streamUrl.isNotBlank()) {
@@ -1481,4 +1543,26 @@ private fun TrackRow(label: String, selected: Boolean, onClick: () -> Unit) {
             Text("ACTIVE", color = GoldBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
     }
+}
+
+private val DV_TOKEN_RE = Regex("""\bdv\b""")
+
+private fun pickCompatibleEdition(
+    editions: List<CatalogFileDto>,
+    failedId: Int,
+    failedIds: List<Int>,
+): CatalogFileDto? {
+    return editions
+        .asSequence()
+        .filter { it.msgId != failedId && it.msgId !in failedIds && it.size >= 2_097_152L }
+        .sortedBy { ed ->
+            val tag = "${ed.fileName} ${ed.qualityLabel}".lowercase()
+            val risky = tag.contains("dolby") ||
+                tag.contains("dovi") ||
+                DV_TOKEN_RE.containsMatchIn(tag) ||
+                tag.contains("av1") ||
+                tag.contains("hi10")
+            if (risky) 1 else 0
+        }
+        .firstOrNull()
 }

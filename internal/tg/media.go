@@ -21,7 +21,7 @@ var (
 	ErrMessageNotFound  = errors.New("message not found in log channel")
 )
 
-const metaCacheTTL = 15 * time.Minute
+const metaCacheTTL = 60 * time.Minute
 
 // FileMeta describes a downloadable Telegram file stored in LOG_CHANNEL or a multi-source archive channel.
 type FileMeta struct {
@@ -66,11 +66,30 @@ type MediaResolver struct {
 
 // NewMediaResolver creates a MediaResolver backed by pool.
 func NewMediaResolver(pool *Pool) *MediaResolver {
-	cache, _ := lru.New[metaCacheKey, cachedMeta](4096)
+	cache, _ := lru.New[metaCacheKey, cachedMeta](8192)
 	return &MediaResolver{
 		pool:  pool,
 		cache: cache,
 	}
+}
+
+// WarmInChannel pre-populates cached FileMeta for (channelID, msgID) on primary worker if not already cached.
+func (r *MediaResolver) WarmInChannel(ctx context.Context, channelID int64, msgID int) {
+	if r == nil || r.pool == nil || msgID <= 0 {
+		return
+	}
+	w := r.pool.Primary()
+	if w == nil || !w.healthy.Load() {
+		return
+	}
+	key := metaCacheKey{ChannelID: channelID, MsgID: msgID, WorkerID: w.ID}
+	r.mu.Lock()
+	if entry, ok := r.cache.Get(key); ok && time.Now().Before(entry.expiresAt) {
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+	_, _ = r.GetForWorkerInChannel(ctx, channelID, msgID, w)
 }
 
 // Prime inserts a freshly extracted FileMeta into the primary worker's cache.

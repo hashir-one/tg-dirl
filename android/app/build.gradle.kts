@@ -15,8 +15,8 @@ android {
         applicationId = "in.hxdev.auroraflix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://oracle.hxdev.in\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -98,12 +98,12 @@ dependencies {
     // Image loading & disk caching
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Native ExoPlayer (AndroidX Media3 1.9.0) + OkHttp 307 redirects + Jellyfin FFmpeg multi-audio codecs
-    implementation("androidx.media3:media3-exoplayer:1.9.0")
-    implementation("androidx.media3:media3-ui:1.9.0")
-    implementation("androidx.media3:media3-datasource-okhttp:1.9.0")
-    implementation("androidx.media3:media3-common:1.9.0")
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+    // Native ExoPlayer (AndroidX Media3 1.9.3) + OkHttp + NextLib FFmpeg/dav1d (Audio & Video fallback codecs)
+    implementation("androidx.media3:media3-exoplayer:1.9.3")
+    implementation("androidx.media3:media3-ui:1.9.3")
+    implementation("androidx.media3:media3-datasource-okhttp:1.9.3")
+    implementation("androidx.media3:media3-common:1.9.3")
+    implementation("io.github.anilbeesetti:nextlib-media3ext:1.9.3-0.12.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")

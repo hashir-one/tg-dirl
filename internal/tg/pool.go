@@ -524,6 +524,21 @@ func (p *Pool) pickBest(candidates []*Worker, exclude map[string]bool) (*Worker,
 	return nil, ErrNoHealthyWorker
 }
 
+// TotalActiveStreams returns the sum of currently active streams across all connected bot workers.
+func (p *Pool) TotalActiveStreams() int64 {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	bots := append([]*Worker(nil), p.botWorkers...)
+	p.mu.RUnlock()
+	var total int64
+	for _, w := range bots {
+		total += w.ActiveStreams()
+	}
+	return total
+}
+
 // Snapshots returns live telemetry for all configured bot workers.
 func (p *Pool) Snapshots() []WorkerSnapshot {
 	p.mu.RLock()

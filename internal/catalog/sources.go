@@ -315,13 +315,17 @@ func (s *Service) scanDescendingRange(
 		src.ScanCursor = nextCursor
 		cur = start - 1
 
+		pause := 150 * time.Millisecond
+		if s.pool != nil && s.pool.TotalActiveStreams() > 0 {
+			pause = 2500 * time.Millisecond
+		}
 		select {
 		case <-ctx.Done():
 			if cur >= lowID {
 				_ = s.db.UpdateCatalogSourceProgress(context.Background(), src.SourceID, knownMax, cur, 0, "paused", "")
 			}
 			return ctx.Err()
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(pause):
 		}
 	}
 	return nil

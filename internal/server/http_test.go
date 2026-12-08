@@ -17,8 +17,22 @@ import (
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
 )
+
+type countingMetaLookup struct {
+	meta  *tginternal.FileMeta
+	calls atomic.Int32
+}
+
+func (c *countingMetaLookup) Get(_ context.Context, msgID int) (*tginternal.FileMeta, error) {
+	c.calls.Add(1)
+	if c.meta != nil && c.meta.MsgID == msgID {
+		return c.meta, nil
+	}
+	return nil, tginternal.ErrMessageNotFound
+}
 
 type fakeMetaLookup struct {
 	meta *tginternal.FileMeta
@@ -234,4 +248,84 @@ func TestPerIPRateCapAndStatusCodes(t *testing.T) {
 
 	close(hold)
 	wg.Wait()
+}
+
+func TestStreamFastProbeStaysLocalAndBulkRedirectSkipsMetaRPC(t *testing.T) {
+	payload := make([]byte, 2*1024*1024)
+	for i := range payload {
+		payload[i] = byte((i + 3) % 251)
+	}
+
+	workerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_workers":5,"active_streams":0}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer workerSrv.Close()
+
+	cfg := &config.Config{
+		Port:                 "0",
+		MaxConcurrentStreams: 32,
+		MaxStreamsPerIP:      16,
+		WorkerNodes:          []string{workerSrv.URL},
+		WorkerRoutingMode:    "split",
+		WorkerIncludeSelf:    false,
+	}
+	signer := tgcrypto.NewSigner([]byte("test-fast-probe-key"))
+	meta := &tginternal.FileMeta{
+		MsgID:    99,
+		FileName: "movie.mkv",
+		Size:     int64(len(payload)),
+		MimeType: "video/x-matroska",
+		ModTime:  time.Now().UTC(),
+		ETag:     `"tg-99"`,
+	}
+	cm := &countingMetaLookup{meta: meta}
+	fs := &fakeRangeStreamer{payload: payload}
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, cm, fs, func() bool { return true })
+	nodes := state.NewNodePool(func() string { return "https://oracle.example" }, cfg.WorkerNodes)
+	nodes.ProbeAll(context.Background())
+	srv.AttachAdmin(nil, nil, nil, nodes)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	noRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	tok, _ := signer.Sign(99, 0)
+
+	// 1. Bulk chunk GET > 512 KiB on /stream/ must redirect 307 WITHOUT calling MetaLookup.
+	bulkReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/stream/"+tok+"/movie.mkv", nil)
+	bulkReq.Header.Set("Range", "bytes=0-1048575")
+	bulkResp, err := noRedir.Do(bulkReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = bulkResp.Body.Close()
+	if bulkResp.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 redirect for 1 MiB chunk, got %d", bulkResp.StatusCode)
+	}
+	if cm.calls.Load() != 0 {
+		t.Fatalf("expected 0 MetaLookup calls on pre-redirect, got %d", cm.calls.Load())
+	}
+
+	// 2. Small inline probe (<= 512 KiB) on /stream/ stays 206 local on origin for sub-second startup.
+	probeReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/stream/"+tok+"/movie.mkv", nil)
+	probeReq.Header.Set("Range", "bytes=0-65535")
+	probeResp, err := noRedir.Do(probeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(probeResp.Body)
+	_ = probeResp.Body.Close()
+	if probeResp.StatusCode != http.StatusPartialContent || len(body) != 65536 {
+		t.Fatalf("expected 206 local 65536 bytes, got status=%d len=%d", probeResp.StatusCode, len(body))
+	}
+	if cm.calls.Load() != 1 || fs.calls.Load() != 1 {
+		t.Fatalf("expected 1 meta + 1 local stream call, got meta=%d stream=%d", cm.calls.Load(), fs.calls.Load())
+	}
 }

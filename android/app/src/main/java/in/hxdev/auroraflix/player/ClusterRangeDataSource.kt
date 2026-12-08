@@ -11,23 +11,35 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 object ClusterRangeMath {
-    const val CHUNK_SIZE_BYTES = 2L * 1024L * 1024L // 2 MiB aligned chunks across 19+ bot workers
-    const val PREFETCH_AHEAD_CHUNKS = 3
+    const val CHUNK_SIZE_BYTES = 1L * 1024L * 1024L // 1 MiB aligned with Telegram MTProto blocks
+    const val PROBE_FAST_BYTES = 512L * 1024L       // 512 KiB initial/probe threshold routed locally on oracle (~0.3s)
+    const val PREFETCH_AHEAD_CHUNKS = 2
 
     fun computeChunkEnd(start: Long, totalSize: Long, maxChunkBytes: Long = CHUNK_SIZE_BYTES): Long {
         val rawEnd = start + maxChunkBytes - 1L
         return if (totalSize > 0L && rawEnd >= totalSize) totalSize - 1L else rawEnd
+    }
+
+    fun computeInitialProgressiveEnd(start: Long, totalSize: Long): Long {
+        val alignedEnd = ((start / CHUNK_SIZE_BYTES) + 1L) * CHUNK_SIZE_BYTES - 1L
+        val cappedEnd = minOf(alignedEnd, start + PROBE_FAST_BYTES - 1L)
+        return if (totalSize > 0L && cappedEnd >= totalSize) totalSize - 1L else cappedEnd
     }
 
     fun buildRangeHeader(start: Long, endInclusive: Long?): String =
@@ -41,39 +53,106 @@ object ClusterRangeMath {
         if (totalPart == "*") return -1L
         return totalPart.toLongOrNull() ?: -1L
     }
+
+    fun canonicalUrlKey(url: String): String {
+        val parsed = url.toHttpUrlOrNull() ?: return url.substringBefore('?')
+        return "${parsed.scheme}://${parsed.host}:${parsed.port}${parsed.encodedPath}"
+    }
+
+    fun withLocalOriginParam(url: String): String {
+        val parsed = url.toHttpUrlOrNull() ?: return if (url.contains('?')) "$url&local=1" else "$url?local=1"
+        if (parsed.queryParameter("local") == "1") return url
+        return parsed.newBuilder().addQueryParameter("local", "1").build().toString()
+    }
+
+    fun isSubtitleUrl(url: String): Boolean {
+        val path = url.substringBefore('?').lowercase()
+        return path.endsWith(".srt") || path.endsWith(".vtt") || path.endsWith(".ass") || path.endsWith(".ssa")
+    }
+
+    fun isRetryableHttpCode(code: Int): Boolean =
+        code == 403 || code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+}
+
+class ByteBoundedChunkCache(private val maxBytes: Int) {
+    private val map = LinkedHashMap<String, ByteArray>(32, 0.75f, true)
+    private var totalBytes: Long = 0L
+
+    @Synchronized
+    fun get(key: String): ByteArray? = map[key]
+
+    @Synchronized
+    fun put(key: String, value: ByteArray) {
+        if (value.isEmpty() || value.size > maxBytes) return
+        map.remove(key)?.let { prev -> totalBytes -= prev.size }
+        map[key] = value
+        totalBytes += value.size
+        val it = map.entries.iterator()
+        while (totalBytes > maxBytes && it.hasNext()) {
+            val eldest = it.next()
+            totalBytes -= eldest.value.size
+            it.remove()
+        }
+    }
+
+    @Synchronized
+    fun currentBytes(): Long = totalBytes
 }
 
 /**
- * Multi-connection Media3 DataSource that accelerates large MKV/MP4 playback by striping sequential
- * 2 MiB HTTP Range requests concurrently across oracle.hxdev.in -> 307 files.hxdev.in & wa.hxdev.in workers,
- * while issuing instant single-range requests for small seek/cue probes.
+ * Progressive streaming Media3 DataSource with shared 24 MiB bounded chunk cache, 1 MiB
+ * cluster lookahead across worker nodes, zero full-chunk blocking on open(), and automatic
+ * retry + origin (`?local=1`) failover when any remote worker throttles or fails.
  */
 @OptIn(UnstableApi::class)
 class ClusterRangeDataSource(
     private val client: OkHttpClient,
-    private val executor: ExecutorService,
+    private val factory: Factory,
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     class Factory(private val client: OkHttpClient) : DataSource.Factory {
-        private val sharedExecutor: ExecutorService = Executors.newCachedThreadPool()
-        override fun createDataSource(): DataSource = ClusterRangeDataSource(client, sharedExecutor)
+        internal val sharedExecutor: ExecutorService = Executors.newFixedThreadPool(4)
+        internal val inflightGate = Semaphore(6)
+        internal val chunkCache = ByteBoundedChunkCache(24 * 1024 * 1024)
+        internal val knownLengths = ConcurrentHashMap<String, Long>()
+        internal val originFallbackUntilMs = ConcurrentHashMap<String, Long>()
+
+        override fun createDataSource(): DataSource = ClusterRangeDataSource(client, this)
+
+        fun shouldPreferLocalOrigin(canonicalKey: String): Boolean {
+            val until = originFallbackUntilMs[canonicalKey] ?: return false
+            if (System.currentTimeMillis() < until) return true
+            originFallbackUntilMs.remove(canonicalKey, until)
+            return false
+        }
+
+        fun markWorkerDegraded(canonicalKey: String) {
+            originFallbackUntilMs[canonicalKey] = System.currentTimeMillis() + 45_000L
+        }
     }
 
+    private data class ChunkSegment(
+        val bytes: ByteArray,
+        val totalSize: Long,
+    )
+
     private var currentUri: Uri? = null
+    private var canonicalKey: String = ""
     private var position: Long = 0L
     private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
     private var totalFileSize: Long = -1L
-    private var directMode = false
     private var transferStartedFlag = false
 
     private var directCall: Call? = null
+    private var directResp: Response? = null
     private var directStream: InputStream? = null
+    private var directRemaining: Long = 0L
+    private var streamingOnlyMode = false
 
     private val closedFlag = AtomicBoolean(false)
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
-    private val chunkFutures = ConcurrentHashMap<Long, Future<ByteArray>>()
+    private val chunkFutures = ConcurrentHashMap<Long, Future<ChunkSegment>>()
 
-    private var activeChunkStart: Long = -1L
     private var activeChunkBytes: ByteArray? = null
     private var activeChunkOffset: Int = 0
 
@@ -81,61 +160,107 @@ class ClusterRangeDataSource(
         closedFlag.set(false)
         transferStartedFlag = false
         currentUri = dataSpec.uri
+        val url = dataSpec.uri.toString()
+        canonicalKey = ClusterRangeMath.canonicalUrlKey(url)
         position = dataSpec.position
-        totalFileSize = -1L
-        activeChunkStart = -1L
+        totalFileSize = factory.knownLengths[canonicalKey] ?: -1L
         activeChunkBytes = null
         activeChunkOffset = 0
-        directMode = false
+        directRemaining = 0L
+        streamingOnlyMode = false
 
         transferInitializing(dataSpec)
 
-        val url = dataSpec.uri.toString()
-        val smallBoundedProbe = dataSpec.length != C.LENGTH_UNSET.toLong() &&
+        val isSub = ClusterRangeMath.isSubtitleUrl(url)
+        val isSmallBoundedProbe = dataSpec.length != C.LENGTH_UNSET.toLong() &&
             dataSpec.length > 0L &&
-            dataSpec.length <= ClusterRangeMath.CHUNK_SIZE_BYTES
+            dataSpec.length <= ClusterRangeMath.PROBE_FAST_BYTES
 
-        if (smallBoundedProbe) {
-            directMode = true
-            val end = dataSpec.position + dataSpec.length - 1L
-            val req = Request.Builder()
-                .url(url)
-                .header("Range", ClusterRangeMath.buildRangeHeader(dataSpec.position, end))
-                .build()
-            val call = client.newCall(req)
-            directCall = call
-            val resp = call.execute()
+        // 1. Subtitles or bounded small header/seek probes: check cache first, otherwise stream directly without lookahead.
+        if (isSub || isSmallBoundedProbe) {
+            if (isSmallBoundedProbe && tryBindCachedRange(position, dataSpec.length)) {
+                bytesRemaining = dataSpec.length
+                transferStarted(dataSpec)
+                transferStartedFlag = true
+                return bytesRemaining
+            }
+
+            streamingOnlyMode = true
+            val reqEnd = if (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length > 0L) {
+                position + dataSpec.length - 1L
+            } else {
+                null
+            }
+            val resp = executeWithRetryAndFallback(url, position, reqEnd, trackAsDirect = true)
             if (resp.code == 416) {
                 resp.close()
                 throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
             }
-            if (!resp.isSuccessful) {
-                val code = resp.code
+            val parsedTotal = parseAndStoreTotal(resp, position)
+            if (parsedTotal > 0L) totalFileSize = parsedTotal
+
+            val bodyLen = resp.header("Content-Length")?.toLongOrNull() ?: C.LENGTH_UNSET.toLong()
+            directResp = resp
+            directStream = resp.body?.byteStream() ?: run {
                 resp.close()
-                throw IOException("HTTP $code opening stream segment")
+                throw IOException("Empty stream body")
             }
-            directStream = resp.body?.byteStream() ?: throw IOException("Empty response body")
-            bytesRemaining = dataSpec.length
+            bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                dataSpec.length
+            } else if (totalFileSize > 0L) {
+                (totalFileSize - position).coerceAtLeast(0L)
+            } else {
+                bodyLen
+            }
+            directRemaining = bytesRemaining
             transferStarted(dataSpec)
             transferStartedFlag = true
             return bytesRemaining
         }
 
-        // Sequential / large playback: fetch initial 2 MiB window, discover total length, and warm 3 parallel chunks ahead.
-        val initEnd = ClusterRangeMath.computeChunkEnd(dataSpec.position, -1L)
-        val firstChunk = fetchChunkSync(url, dataSpec.position, initEnd)
-        activeChunkStart = dataSpec.position
-        activeChunkBytes = firstChunk.bytes
-        activeChunkOffset = 0
-        totalFileSize = firstChunk.totalSize
-
-        bytesRemaining = if (totalFileSize > 0L) {
-            (totalFileSize - dataSpec.position).coerceAtLeast(0L)
-        } else {
-            C.LENGTH_UNSET.toLong()
+        // 2. Large / sequential playback: check aligned 1 MiB chunk cache first for instant seek/probe hits!
+        val alignedStart = (position / ClusterRangeMath.CHUNK_SIZE_BYTES) * ClusterRangeMath.CHUNK_SIZE_BYTES
+        val cached = getCachedChunk(alignedStart)
+        if (cached != null) {
+            val offsetInChunk = (position - alignedStart).toInt()
+            if (offsetInChunk in 0 until cached.size) {
+                activeChunkBytes = cached
+                activeChunkOffset = offsetInChunk
+                val nextChunkStart = alignedStart + cached.size.toLong()
+                bytesRemaining = computeRemaining(position)
+                scheduleLookahead(url, nextChunkStart)
+                transferStarted(dataSpec)
+                transferStartedFlag = true
+                return bytesRemaining
+            }
         }
 
-        scheduleLookahead(url, dataSpec.position + firstChunk.bytes.size.toLong())
+        // 3. Cache miss: open immediate progressive stream capped to <= 512 KiB (fast local origin route ~0.3s)
+        // so ExoPlayer reads headers/frames at TTFB without blocking for a full 1-2 MiB chunk in RAM!
+        val progEnd = ClusterRangeMath.computeInitialProgressiveEnd(position, totalFileSize)
+        val resp = executeWithRetryAndFallback(url, position, progEnd, trackAsDirect = true)
+        if (resp.code == 416) {
+            resp.close()
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
+        val parsedTotal = parseAndStoreTotal(resp, position)
+        if (parsedTotal > 0L) totalFileSize = parsedTotal
+
+        val segLen = resp.header("Content-Length")?.toLongOrNull()
+            ?: ((if (totalFileSize > 0L) minOf(progEnd, totalFileSize - 1L) else progEnd) - position + 1L)
+
+        directResp = resp
+        directStream = resp.body?.byteStream() ?: run {
+            resp.close()
+            throw IOException("Empty initial stream body")
+        }
+        directRemaining = segLen.coerceAtLeast(0L)
+        bytesRemaining = computeRemaining(position)
+
+        // Pre-warm subsequent segments in parallel up to aligned 1 MiB boundaries!
+        val nextStart = position + directRemaining
+        scheduleLookahead(url, nextStart)
+
         transferStarted(dataSpec)
         transferStartedFlag = true
         return bytesRemaining
@@ -145,15 +270,32 @@ class ClusterRangeDataSource(
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
 
-        if (directMode) {
-            val stream = directStream ?: return C.RESULT_END_OF_INPUT
-            val readLimit = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), bytesRemaining).toInt()
-            if (readLimit <= 0) return C.RESULT_END_OF_INPUT
-            val n = stream.read(buffer, offset, readLimit)
-            if (n < 0) return C.RESULT_END_OF_INPUT
-            if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= n
-            bytesTransferred(n)
-            return n
+        // Read from active progressive initial stream if still open
+        val stream = directStream
+        if (stream != null) {
+            val limit = if (directRemaining == C.LENGTH_UNSET.toLong()) {
+                length
+            } else {
+                minOf(length.toLong(), directRemaining).toInt()
+            }
+            if (limit > 0) {
+                val n = stream.read(buffer, offset, limit)
+                if (n > 0) {
+                    position += n
+                    if (directRemaining != C.LENGTH_UNSET.toLong()) {
+                        directRemaining = (directRemaining - n).coerceAtLeast(0L)
+                    }
+                    if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+                        bytesRemaining = (bytesRemaining - n).coerceAtLeast(0L)
+                    }
+                    bytesTransferred(n)
+                    return n
+                }
+            }
+            closeDirectStream()
+            if (streamingOnlyMode || bytesRemaining == 0L) {
+                return C.RESULT_END_OF_INPUT
+            }
         }
 
         val currentArr = activeChunkBytes
@@ -164,7 +306,6 @@ class ClusterRangeDataSource(
             }
             val url = currentUri?.toString() ?: return C.RESULT_END_OF_INPUT
             val nextBytes = takeOrFetchChunk(url, nextStart) ?: return C.RESULT_END_OF_INPUT
-            activeChunkStart = nextStart
             activeChunkBytes = nextBytes
             activeChunkOffset = 0
             scheduleLookahead(url, nextStart + nextBytes.size.toLong())
@@ -174,7 +315,13 @@ class ClusterRangeDataSource(
         val avail = ready.size - activeChunkOffset
         if (avail <= 0) return C.RESULT_END_OF_INPUT
 
-        val toCopy = minOf(length, avail)
+        val maxAllowed = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+            avail
+        } else {
+            minOf(avail.toLong(), bytesRemaining).toInt()
+        }
+        if (maxAllowed <= 0) return C.RESULT_END_OF_INPUT
+        val toCopy = minOf(length, maxAllowed)
         System.arraycopy(ready, activeChunkOffset, buffer, offset, toCopy)
         activeChunkOffset += toCopy
         position += toCopy
@@ -189,10 +336,7 @@ class ClusterRangeDataSource(
 
     override fun close() {
         closedFlag.set(true)
-        directCall?.cancel()
-        directCall = null
-        runCatching { directStream?.close() }
-        directStream = null
+        closeDirectStream()
 
         activeCalls.forEach { it.cancel() }
         activeCalls.clear()
@@ -208,16 +352,85 @@ class ClusterRangeDataSource(
         }
     }
 
+    private fun closeDirectStream() {
+        directCall?.cancel()
+        directCall = null
+        runCatching { directStream?.close() }
+        directStream = null
+        runCatching { directResp?.close() }
+        directResp = null
+        directRemaining = 0L
+    }
+
+    private fun computeRemaining(pos: Long): Long =
+        if (totalFileSize > 0L) (totalFileSize - pos).coerceAtLeast(0L) else C.LENGTH_UNSET.toLong()
+
+    private fun parseAndStoreTotal(resp: Response, startPos: Long): Long {
+        val parsedTotal = ClusterRangeMath.parseContentRangeTotal(resp.header("Content-Range"))
+        val lenHeader = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+        val known = when {
+            parsedTotal > 0L -> parsedTotal
+            resp.code == 200 && startPos == 0L && lenHeader > 0L -> lenHeader
+            else -> totalFileSize
+        }
+        if (known > 0L && canonicalKey.isNotEmpty()) {
+            factory.knownLengths[canonicalKey] = known
+        }
+        return known
+    }
+
+    private fun chunkCacheKey(chunkStart: Long): String = "$canonicalKey@$chunkStart"
+
+    private fun getCachedChunk(chunkStart: Long): ByteArray? {
+        if (canonicalKey.isEmpty()) return null
+        return factory.chunkCache.get(chunkCacheKey(chunkStart))
+    }
+
+    private fun putCachedChunk(chunkStart: Long, bytes: ByteArray) {
+        if (canonicalKey.isEmpty() || bytes.isEmpty()) return
+        // Only cache full/final aligned 1 MiB segments to preserve consistent aligned lookups.
+        val isAligned = (chunkStart % ClusterRangeMath.CHUNK_SIZE_BYTES) == 0L
+        val isExpectedLen = bytes.size.toLong() == ClusterRangeMath.CHUNK_SIZE_BYTES ||
+            (totalFileSize > 0L && chunkStart + bytes.size == totalFileSize)
+        if (isAligned && isExpectedLen) {
+            factory.chunkCache.put(chunkCacheKey(chunkStart), bytes)
+        }
+    }
+
+    private fun tryBindCachedRange(start: Long, wantedLength: Long): Boolean {
+        val alignedStart = (start / ClusterRangeMath.CHUNK_SIZE_BYTES) * ClusterRangeMath.CHUNK_SIZE_BYTES
+        val cached = getCachedChunk(alignedStart) ?: return false
+        val offset = (start - alignedStart).toInt()
+        if (offset < 0 || offset + wantedLength > cached.size) return false
+        activeChunkBytes = cached
+        activeChunkOffset = offset
+        return true
+    }
+
+    private fun nextSegmentEnd(start: Long): Long {
+        val alignedBoundaryEnd = ((start / ClusterRangeMath.CHUNK_SIZE_BYTES) + 1L) * ClusterRangeMath.CHUNK_SIZE_BYTES - 1L
+        return if (totalFileSize > 0L && alignedBoundaryEnd >= totalFileSize) {
+            totalFileSize - 1L
+        } else {
+            alignedBoundaryEnd
+        }
+    }
+
     private fun scheduleLookahead(url: String, fromOffset: Long) {
-        if (closedFlag.get() || totalFileSize <= 0L || fromOffset >= totalFileSize) return
+        if (closedFlag.get()) return
+        if (totalFileSize > 0L && fromOffset >= totalFileSize) return
+
         var cursor = fromOffset
         for (i in 0 until ClusterRangeMath.PREFETCH_AHEAD_CHUNKS) {
-            if (cursor >= totalFileSize || closedFlag.get()) break
+            if (closedFlag.get()) break
+            if (totalFileSize > 0L && cursor >= totalFileSize) break
+
             val start = cursor
-            val end = ClusterRangeMath.computeChunkEnd(start, totalFileSize)
-            if (!chunkFutures.containsKey(start)) {
-                chunkFutures[start] = executor.submit(Callable {
-                    fetchChunkSync(url, start, end).bytes
+            val end = nextSegmentEnd(start)
+            val alignedCheck = if ((start % ClusterRangeMath.CHUNK_SIZE_BYTES) == 0L) getCachedChunk(start) else null
+            if (alignedCheck == null && !chunkFutures.containsKey(start)) {
+                chunkFutures[start] = factory.sharedExecutor.submit(Callable {
+                    fetchSegmentWithGate(url, start, end)
                 })
             }
             cursor = end + 1L
@@ -226,54 +439,123 @@ class ClusterRangeDataSource(
 
     private fun takeOrFetchChunk(url: String, start: Long): ByteArray? {
         if (closedFlag.get()) return null
+        if ((start % ClusterRangeMath.CHUNK_SIZE_BYTES) == 0L) {
+            getCachedChunk(start)?.let { return it }
+        }
         val fut = chunkFutures.remove(start)
         if (fut != null) {
             return try {
-                val bytes = fut.get()
-                if (bytes.isEmpty()) null else bytes
+                val seg = fut.get()
+                if (seg.totalSize > 0L) totalFileSize = seg.totalSize
+                if (seg.bytes.isEmpty()) null else seg.bytes
             } catch (_: Exception) {
-                if (closedFlag.get()) null else fetchDirectFallback(url, start)
+                if (closedFlag.get()) null else fetchFallbackSegment(url, start)
             }
         }
-        val bytes = fetchDirectFallback(url, start)
-        return if (bytes.isEmpty()) null else bytes
+        return fetchFallbackSegment(url, start)
     }
 
-    private fun fetchDirectFallback(url: String, start: Long): ByteArray {
-        val end = ClusterRangeMath.computeChunkEnd(start, totalFileSize)
-        return fetchChunkSync(url, start, end).bytes
+    private fun fetchFallbackSegment(url: String, start: Long): ByteArray? {
+        val end = nextSegmentEnd(start)
+        val seg = fetchChunkSync(url, start, end)
+        if (seg.totalSize > 0L) totalFileSize = seg.totalSize
+        return if (seg.bytes.isEmpty()) null else seg.bytes
     }
 
-    private data class FetchedChunk(val bytes: ByteArray, val totalSize: Long)
-
-    private fun fetchChunkSync(url: String, start: Long, endInclusive: Long): FetchedChunk {
-        if (closedFlag.get()) throw IOException("DataSource closed")
-        val req = Request.Builder()
-            .url(url)
-            .header("Range", ClusterRangeMath.buildRangeHeader(start, endInclusive))
-            .build()
-        val call = client.newCall(req)
-        activeCalls.add(call)
-        try {
-            call.execute().use { resp ->
-                if (resp.code == 416) {
-                    return FetchedChunk(ByteArray(0), totalFileSize)
-                }
-                if (!resp.isSuccessful) {
-                    throw IOException("HTTP ${resp.code} fetching chunk $start-$endInclusive")
-                }
-                val parsedTotal = ClusterRangeMath.parseContentRangeTotal(resp.header("Content-Range"))
-                val lenHeader = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                val knownTotal = when {
-                    parsedTotal > 0L -> parsedTotal
-                    resp.code == 200 && start == 0L && lenHeader > 0L -> lenHeader
-                    else -> totalFileSize
-                }
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
-                return FetchedChunk(bytes, knownTotal)
-            }
+    private fun fetchSegmentWithGate(url: String, start: Long, endInclusive: Long): ChunkSegment {
+        factory.inflightGate.acquire()
+        return try {
+            fetchChunkSync(url, start, endInclusive)
         } finally {
-            activeCalls.remove(call)
+            factory.inflightGate.release()
+        }
+    }
+
+    private fun fetchChunkSync(url: String, start: Long, endInclusive: Long): ChunkSegment {
+        if ((start % ClusterRangeMath.CHUNK_SIZE_BYTES) == 0L) {
+            getCachedChunk(start)?.let { cached ->
+                return ChunkSegment(cached, totalFileSize)
+            }
+        }
+        val resp = executeWithRetryAndFallback(url, start, endInclusive, trackAsDirect = false)
+        resp.use { r ->
+            if (r.code == 416) {
+                return ChunkSegment(ByteArray(0), totalFileSize)
+            }
+            val knownTotal = parseAndStoreTotal(r, start)
+            val bytes = r.body?.bytes() ?: ByteArray(0)
+            putCachedChunk(start, bytes)
+            return ChunkSegment(bytes, knownTotal)
+        }
+    }
+
+    private fun executeWithRetryAndFallback(
+        baseUrl: String,
+        start: Long,
+        endInclusive: Long?,
+        trackAsDirect: Boolean,
+    ): Response {
+        var lastError: IOException? = null
+        var forceLocal = factory.shouldPreferLocalOrigin(canonicalKey)
+
+        for (attempt in 0 until 3) {
+            if (closedFlag.get()) throw InterruptedIOException("DataSource closed")
+            val targetUrl = if (forceLocal) ClusterRangeMath.withLocalOriginParam(baseUrl) else baseUrl
+            val req = Request.Builder()
+                .url(targetUrl)
+                .header("Range", ClusterRangeMath.buildRangeHeader(start, endInclusive))
+                .build()
+            val call = client.newCall(req)
+            if (trackAsDirect) {
+                directCall = call
+            } else {
+                activeCalls.add(call)
+            }
+
+            try {
+                val resp = call.execute()
+                if (resp.isSuccessful || resp.code == 416) {
+                    return resp
+                }
+                val code = resp.code
+                val redirectedAway = resp.priorResponse != null
+                resp.close()
+
+                if (ClusterRangeMath.isRetryableHttpCode(code) && attempt < 2) {
+                    if (redirectedAway || code == 403 || code == 429 || code == 502 || code == 503) {
+                        forceLocal = true
+                        factory.markWorkerDegraded(canonicalKey)
+                    }
+                    backoffSleep(attempt)
+                    continue
+                }
+                throw IOException("HTTP $code opening stream segment")
+            } catch (io: IOException) {
+                if (closedFlag.get() || call.isCanceled()) throw io
+                lastError = io
+                if (attempt < 2 && (io is SocketTimeoutException || !forceLocal)) {
+                    forceLocal = true
+                    factory.markWorkerDegraded(canonicalKey)
+                    backoffSleep(attempt)
+                    continue
+                }
+                throw io
+            } finally {
+                if (!trackAsDirect) {
+                    activeCalls.remove(call)
+                }
+            }
+        }
+        throw lastError ?: IOException("Failed opening stream segment after retries")
+    }
+
+    private fun backoffSleep(attempt: Int) {
+        val ms = if (attempt == 0) 150L else 400L
+        try {
+            Thread.sleep(ms)
+        } catch (ie: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Interrupted during retry backoff")
         }
     }
 }

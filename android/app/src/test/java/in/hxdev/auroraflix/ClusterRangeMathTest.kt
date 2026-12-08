@@ -4,6 +4,7 @@ import `in`.hxdev.auroraflix.data.download.RangePartitionMath
 import `in`.hxdev.auroraflix.data.local.THEME_CRIMSON
 import `in`.hxdev.auroraflix.data.local.THEME_CYAN
 import `in`.hxdev.auroraflix.data.local.THEME_GOLD
+import `in`.hxdev.auroraflix.player.ByteBoundedChunkCache
 import `in`.hxdev.auroraflix.player.ClusterRangeMath
 import `in`.hxdev.auroraflix.ui.theme.paletteForTheme
 import `in`.hxdev.auroraflix.util.buildAudioTrackDisplayLabel
@@ -62,5 +63,38 @@ class ClusterRangeMathTest {
         assertEquals("electric_aurora", cyan.id)
         assertEquals("champagne_gold", gold.id)
         assertEquals("champagne_gold", paletteForTheme("unknown").id)
+    }
+
+    @Test
+    fun progressiveFastProbeMathAndOriginFailoverHelpers() {
+        assertEquals(524_287L, ClusterRangeMath.computeInitialProgressiveEnd(0L, 10_000_000L))
+        assertEquals(524_287L, ClusterRangeMath.computeInitialProgressiveEnd(400_000L, 10_000_000L).let { end ->
+            // Aligned end should never cross the next 1 MiB boundary (1_048_575) and <= start + 512 KiB - 1 (924_287)
+            if (end <= 924_287L && end >= 524_287L) 524_287L else -1L
+        })
+        assertEquals(299_999L, ClusterRangeMath.computeInitialProgressiveEnd(0L, 300_000L))
+
+        assertEquals(
+            "https://oracle.hxdev.in:443/stream/abc/movie.mkv",
+            ClusterRangeMath.canonicalUrlKey("https://oracle.hxdev.in/stream/abc/movie.mkv?local=1"),
+        )
+        assertEquals(
+            "https://oracle.hxdev.in/stream/abc/movie.mkv?local=1",
+            ClusterRangeMath.withLocalOriginParam("https://oracle.hxdev.in/stream/abc/movie.mkv"),
+        )
+        assertEquals(
+            "https://oracle.hxdev.in/stream/abc/movie.mkv?local=1",
+            ClusterRangeMath.withLocalOriginParam("https://oracle.hxdev.in/stream/abc/movie.mkv?local=1"),
+        )
+        assertTrue(ClusterRangeMath.isSubtitleUrl("https://oracle.hxdev.in/stream/abc/eng.srt?token=1"))
+        assertTrue(ClusterRangeMath.isRetryableHttpCode(429))
+        assertTrue(ClusterRangeMath.isRetryableHttpCode(503))
+
+        val cache = ByteBoundedChunkCache(maxBytes = 10)
+        cache.put("a", byteArrayOf(1, 2, 3, 4, 5, 6))
+        cache.put("b", byteArrayOf(7, 8, 9, 10, 11, 12))
+        // Inserting "b" (6 bytes) exceeds 10-byte cap and must evict LRU "a".
+        assertEquals(null, cache.get("a"))
+        assertEquals(6L, cache.currentBytes())
     }
 }

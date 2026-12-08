@@ -32,6 +32,13 @@ type workerFloodPacer interface {
 	NoteFloodWait(workerID string, d time.Duration)
 }
 
+const subChunkBlockSize int64 = 262144 // 256 KiB aligned MTProto sub-block for instant small header/cue probes
+
+// SubChunkFetcher is an optional extension allowing aligned sub-block reads (e.g. 256 KiB) for tiny probes.
+type SubChunkFetcher interface {
+	FetchSubChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, offset int64, limit int, dst []byte) (int, error)
+}
+
 // ChunkFetcher retrieves an aligned 1 MiB Telegram file chunk starting at chunkIdx * ChunkSize.
 type ChunkFetcher interface {
 	AcquireStreamWorker(ctx context.Context, fileSize int64, exclude map[string]bool) (workerID string, release func(), err error)
@@ -128,6 +135,10 @@ func (f *TelegramFetcher) RefreshMetaInChannel(ctx context.Context, channelID in
 }
 
 func (f *TelegramFetcher) FetchChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, chunkIdx int64, dst []byte) (int, error) {
+	return f.FetchSubChunk(ctx, workerID, meta, chunkIdx*ChunkSize, int(ChunkSize), dst)
+}
+
+func (f *TelegramFetcher) FetchSubChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, offset int64, limit int, dst []byte) (int, error) {
 	w, ok := f.getWorker(workerID)
 	if !ok {
 		return 0, tginternal.ErrNoHealthyWorker
@@ -151,8 +162,8 @@ func (f *TelegramFetcher) FetchChunk(ctx context.Context, workerID string, meta 
 	resp, err := tg.NewClient(inv).UploadGetFile(reqCtx, &tg.UploadGetFileRequest{
 		CDNSupported: false,
 		Location:     meta.Location,
-		Offset:       chunkIdx * ChunkSize,
-		Limit:        int(ChunkSize),
+		Offset:       offset,
+		Limit:        limit,
 	})
 	if err != nil {
 		return 0, err
@@ -398,6 +409,34 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 	firstChunk := start / ChunkSize
 	lastChunk := end / ChunkSize
 	lastFileChunk := (meta.Size - 1) / ChunkSize
+
+	// Fast path for tiny bounded probes (<= 256 KiB aligned inside a single sub-block) when uncached:
+	// retrieves a 256 KiB MTProto block instead of stalling on a full 1 MiB Telegram read.
+	if scf, hasSub := s.fetcher.(SubChunkFetcher); hasSub && firstChunk == lastChunk {
+		subIdxStart := start / subChunkBlockSize
+		subIdxEnd := end / subChunkBlockSize
+		if subIdxStart == subIdxEnd {
+			subOffset := subIdxStart * subChunkBlockSize
+			key := ChunkKey{ChannelID: curMetaKeyChannel(mh), MsgID: curMetaKeyMsg(mh), Index: firstChunk}
+			if _, cachedHit := s.cache.Get(key); !cachedHit {
+				if subBytes, subPooled, subErr := s.fetchSubChunkWithRetry(ctx, wh, mh, scf, subOffset, int(subChunkBlockSize)); subErr == nil {
+					sliceStart := start - subOffset
+					sliceEnd := (end - subOffset) + 1
+					if sliceStart >= 0 && sliceEnd <= int64(len(subBytes)) && sliceEnd >= sliceStart {
+						n, wErr := w.Write(subBytes[sliceStart:sliceEnd])
+						s.pool.Put(subPooled)
+						s.reportBytes(int64(n))
+						if f, ok := w.(http.Flusher); ok && wErr == nil {
+							f.Flush()
+						}
+						return int64(n), wErr
+					}
+					s.pool.Put(subPooled)
+				}
+			}
+		}
+	}
+
 	totalChunks := (lastChunk - firstChunk) + 1
 
 	window := int64(s.cfg.GetStreamPrefetchChunks())
@@ -520,6 +559,65 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 	}
 
 	return writtenTotal, nil
+}
+
+func curMetaKeyChannel(mh *metaHolder) int64 {
+	if m := mh.get(); m != nil {
+		return m.ChannelID
+	}
+	return 0
+}
+
+func curMetaKeyMsg(mh *metaHolder) int {
+	if m := mh.get(); m != nil {
+		return m.MsgID
+	}
+	return 0
+}
+
+func (s *Streamer) fetchSubChunkWithRetry(
+	ctx context.Context,
+	wh *workerHolder,
+	mh *metaHolder,
+	scf SubChunkFetcher,
+	offset int64,
+	limit int,
+) ([]byte, *[]byte, error) {
+	buf := s.pool.Get()
+	refreshedOnce := false
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			s.pool.Put(buf)
+			return nil, nil, ctx.Err()
+		}
+		workerID := wh.current()
+		curMeta := mh.get()
+		n, err := scf.FetchSubChunk(ctx, workerID, curMeta, offset, limit, (*buf)[:limit])
+		if err == nil {
+			return (*buf)[:n], buf, nil
+		}
+		if errors.Is(err, context.Canceled) {
+			s.pool.Put(buf)
+			return nil, nil, err
+		}
+		if !refreshedOnce && isFileReferenceError(err) {
+			refreshedOnce = true
+			if fresh, rErr := refreshMetaWithChannel(ctx, s.fetcher, curMeta.ChannelID, curMeta.MsgID, workerID); rErr == nil {
+				mh.set(fresh)
+				continue
+			}
+		}
+		if waitDur, isFlood := tgerr.AsFloodWait(err); isFlood {
+			if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.ChannelID, curMeta.MsgID, workerID, waitDur); ok && nextID != "" {
+				mh.set(nextMeta)
+				continue
+			}
+			s.pool.Put(buf)
+			return nil, nil, err
+		}
+	}
+	s.pool.Put(buf)
+	return nil, nil, fmt.Errorf("sub-chunk fetch failed at offset %d", offset)
 }
 
 func (s *Streamer) loadChunk(

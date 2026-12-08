@@ -505,6 +505,23 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		s.totalRequests.Add(1)
 
 		token := r.PathValue("token")
+		if _, _, vErr := s.signer.VerifyWithChannel(token); vErr != nil {
+			if errors.Is(vErr, tgcrypto.ErrExpiredToken) {
+				writeNoStoreError(w, "Download link has expired.", http.StatusGone)
+				return
+			}
+			writeNoStoreError(w, "Invalid download link.", http.StatusForbidden)
+			return
+		}
+
+		// Fast pre-redirect check: avoid burning primary bot Telegram RPC quota before 307 offload,
+		// while keeping small inline container/seek probes (<= 512 KiB) local for ~0.3s startup.
+		if s.shouldPreRedirect(r, disposition) {
+			if s.maybeRedirectWorkerDirect(w, r, true, disposition == "attachment") {
+				return
+			}
+		}
+
 		meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Download link has expired.", "Invalid download link.")
 		if status != 0 {
 			writeNoStoreError(w, errMsg, status)
@@ -514,7 +531,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			return
 		}
 
-		if s.maybeRedirectWorker(w, r, meta, true) {
+		if !s.isFastInlineProbe(disposition, r.Header.Get("Range")) && s.maybeRedirectWorker(w, r, meta, true) {
 			return
 		}
 
@@ -655,13 +672,44 @@ func extractClientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, meta *tginternal.FileMeta, allowSplit bool) bool {
-	if s.cfg.IsWorkerMode() || s.nodes == nil || meta == nil {
+func (s *Server) isFastInlineProbe(disposition, rangeHdr string) bool {
+	if disposition != "inline" || s.cfg.IsMaintenanceMode() || s.activeStreams.Load() >= 10 {
+		return false
+	}
+	trimmed := strings.TrimSpace(rangeHdr)
+	if !strings.HasPrefix(trimmed, "bytes=") {
+		return false
+	}
+	spec := strings.TrimPrefix(trimmed, "bytes=")
+	dash := strings.IndexByte(spec, '-')
+	if dash <= 0 || dash >= len(spec)-1 {
+		return false
+	}
+	start, err1 := strconv.ParseInt(strings.TrimSpace(spec[:dash]), 10, 64)
+	end, err2 := strconv.ParseInt(strings.TrimSpace(spec[dash+1:]), 10, 64)
+	if err1 != nil || err2 != nil || start < 0 || end < start {
+		return false
+	}
+	return (end - start + 1) <= 524288 // Serve <= 512 KiB probes (EBML/moov/Cues/subtitles) locally (~0.3s)
+}
+
+func (s *Server) shouldPreRedirect(r *http.Request, disposition string) bool {
+	if s.cfg.IsWorkerMode() || s.nodes == nil || r.Method != http.MethodGet {
 		return false
 	}
 	if r.URL.Query().Get("local") == "1" || isPreviewCrawler(r.UserAgent()) {
 		return false
 	}
+	if s.isFastInlineProbe(disposition, r.Header.Get("Range")) {
+		return false
+	}
+	if s.cfg.GetWorkerIncludeSelf() && strings.TrimSpace(r.Header.Get("Range")) == "" {
+		return false
+	}
+	return true
+}
+
+func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Request, allowSplit, strictNoWorkers503 bool) bool {
 	mode := s.cfg.GetWorkerRoutingMode()
 	var target string
 	var ok bool
@@ -670,8 +718,6 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 	case "redirect":
 		target, ok = s.nodes.PickRedirectTarget(includeSelf, s.activeStreams.Load())
 	case "split":
-		// Keep HEAD local in split mode so FDM/IDM always retain the main host URL
-		// while distributing GET downloads (including un-ranged GET when includeSelf=false) to workers.
 		if !allowSplit || r.Method != http.MethodGet {
 			return false
 		}
@@ -683,9 +729,7 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 		return false
 	}
 	if !ok {
-		// When main is strictly coordinator-only (includeSelf=false) with configured workers,
-		// never silently fall back to downloading/streaming chunks on the main bot.
-		if !includeSelf && allowSplit && r.Method == http.MethodGet && len(s.cfg.GetWorkerNodes()) > 0 {
+		if strictNoWorkers503 && !includeSelf && allowSplit && r.Method == http.MethodGet && len(s.cfg.GetWorkerNodes()) > 0 {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Retry-After", "5")
 			http.Error(w, "Remote download workers are temporarily unavailable. Please retry shortly.", http.StatusServiceUnavailable)
@@ -698,6 +742,16 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 	w.Header().Set("X-TgDirl-Routed", target)
 	http.Redirect(w, r, dest, http.StatusTemporaryRedirect)
 	return true
+}
+
+func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, meta *tginternal.FileMeta, allowSplit bool) bool {
+	if s.cfg.IsWorkerMode() || s.nodes == nil || meta == nil {
+		return false
+	}
+	if r.URL.Query().Get("local") == "1" || isPreviewCrawler(r.UserAgent()) {
+		return false
+	}
+	return s.maybeRedirectWorkerDirect(w, r, allowSplit, true)
 }
 
 func writeNoStoreError(w http.ResponseWriter, msg string, status int) {

@@ -339,6 +339,8 @@ ALTER TABLE tg_catalog_titles ADD COLUMN IF NOT EXISTS needs_tmdb_sync BOOLEAN N
 
 UPDATE tg_catalog_titles SET needs_tmdb_sync = FALSE WHERE tmdb_id > 0 AND needs_tmdb_sync;
 
+UPDATE tg_catalog_files SET is_sample = TRUE WHERE size > 0 AND size < 2097152 AND NOT is_sample;
+
 UPDATE tg_catalog_titles t
 SET active_file_count = sub.fc,
     active_ep_count = sub.ec,
@@ -360,7 +362,12 @@ FROM (
 	WHERE NOT f.is_hidden AND NOT f.is_sample
 	GROUP BY f.title_id
 ) sub
-WHERE t.id = sub.title_id AND (t.active_file_count <> sub.fc OR t.best_msg_id = 0);
+WHERE t.id = sub.title_id AND (t.active_file_count <> sub.fc OR t.best_msg_id = 0 OR (t.best_size > 0 AND t.best_size < 2097152));
+
+UPDATE tg_catalog_titles t
+SET active_file_count = 0, active_ep_count = 0, best_msg_id = 0, best_size = 0
+WHERE t.active_file_count > 0
+  AND NOT EXISTS (SELECT 1 FROM tg_catalog_files f WHERE f.title_id = t.id AND NOT f.is_hidden AND NOT f.is_sample);
 
 CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_active_updated ON tg_catalog_titles (updated_at DESC, id DESC) WHERE active_file_count > 0;
 CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_active_type ON tg_catalog_titles (media_type, updated_at DESC) WHERE active_file_count > 0;

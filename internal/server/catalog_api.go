@@ -547,6 +547,27 @@ func (s *Server) handleAppTitleDetail(w http.ResponseWriter, r *http.Request, au
 
 	seasonsDTO := buildEpisodeSeasons(filesDTO, detail.Episodes, detail.EpisodeProgress)
 
+	// Asynchronously pre-warm Telegram FileMeta for the top playable files while user reads detail view.
+	if warmer, ok := s.metaLookup.(interface {
+		WarmInChannel(context.Context, int64, int)
+	}); ok && len(detail.Files) > 0 {
+		limit := 2
+		if len(detail.Files) < limit {
+			limit = len(detail.Files)
+		}
+		targets := append([]db.CatalogFile(nil), detail.Files[:limit]...)
+		go func() {
+			wCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			for _, f := range targets {
+				if wCtx.Err() != nil {
+					break
+				}
+				warmer.WarmInChannel(wCtx, f.ChannelID, f.MsgID)
+			}
+		}()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"title":          s.toTitleDTO(baseURL, auth.RawToken, detail.Title),
 		"files":          filesDTO,
