@@ -127,6 +127,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -138,6 +139,7 @@ import `in`.hxdev.auroraflix.data.model.CatalogEpisodeGroupDto
 import `in`.hxdev.auroraflix.data.model.CatalogFileDto
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDetailDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import `in`.hxdev.auroraflix.ui.components.AuroraPosterImage
 import `in`.hxdev.auroraflix.ui.components.GoldQualityBadge
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
@@ -156,6 +158,9 @@ import `in`.hxdev.auroraflix.util.formatDurationMs
 import `in`.hxdev.auroraflix.util.formatFileSize
 import `in`.hxdev.auroraflix.util.formatLanguageDisplay
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -283,8 +288,10 @@ fun PlayerScreen(
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 60_000, 900, 1_800)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setAllocator(DefaultAllocator(/* trimOnReset = */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
+            .setBufferDurationsMs(10_000, 25_000, 900, 1_800)
+            .setTargetBufferBytes(20 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -457,6 +464,9 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 buffering = false
+                if (error.cause is OutOfMemoryError || error.cause?.cause is OutOfMemoryError) {
+                    (dataSourceFactory as? ClusterRangeDataSource.Factory)?.clearCache()
+                }
                 val failedId = latestActiveFile?.msgId ?: currentMsgId
                 if (failedId > 0 && failedId !in failedEditionIds) {
                     failedEditionIds.add(failedId)
@@ -484,9 +494,11 @@ fun PlayerScreen(
         onDispose {
             val pos = exoPlayer.currentPosition
             val dur = exoPlayer.duration
-            val fileId = activeFile?.msgId ?: currentMsgId
-            if (fileId > 0 && pos > 5000L) {
-                scope.launch { apiClient.saveProgress(titleId, fileId, pos, dur) }
+            val fileId = latestActiveFile?.msgId ?: currentMsgId
+            if (fileId > 0 && pos > 5000L && dur > 0L) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    apiClient.saveProgress(titleId, fileId, pos, dur)
+                }
             }
             exoPlayer.removeListener(listener)
             exoPlayer.release()
@@ -776,6 +788,7 @@ fun PlayerScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
+                            (dataSourceFactory as? ClusterRangeDataSource.Factory)?.clearCache()
                             errorMsg = null
                             buffering = true
                             exoPlayer.prepare()

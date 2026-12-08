@@ -9,6 +9,7 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -29,7 +30,7 @@ import okhttp3.Response
 object ClusterRangeMath {
     const val CHUNK_SIZE_BYTES = 1L * 1024L * 1024L // 1 MiB aligned with Telegram MTProto blocks
     const val PROBE_FAST_BYTES = 512L * 1024L       // 512 KiB initial/probe threshold routed locally on oracle (~0.3s)
-    const val PREFETCH_AHEAD_CHUNKS = 2
+    const val PREFETCH_AHEAD_CHUNKS = 1
 
     fun computeChunkEnd(start: Long, totalSize: Long, maxChunkBytes: Long = CHUNK_SIZE_BYTES): Long {
         val rawEnd = start + maxChunkBytes - 1L
@@ -72,6 +73,50 @@ object ClusterRangeMath {
 
     fun isRetryableHttpCode(code: Int): Boolean =
         code == 403 || code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+
+    fun readBoundedSegment(
+        stream: InputStream,
+        statusCode: Int,
+        contentLength: Long,
+        maxAllowedBytes: Int,
+        expectPartial: Boolean = true,
+    ): ByteArray {
+        require(maxAllowedBytes > 0) { "maxAllowedBytes must be positive" }
+        if (expectPartial && statusCode != 206) {
+            if (contentLength <= 0L || contentLength > maxAllowedBytes.toLong()) {
+                throw IOException("Expected HTTP 206 partial content, got HTTP $statusCode (Content-Length=$contentLength)")
+            }
+        }
+        if (contentLength > maxAllowedBytes.toLong()) {
+            throw IOException("Segment Content-Length $contentLength exceeds limit $maxAllowedBytes")
+        }
+        stream.use { input ->
+            if (contentLength > 0L) {
+                val targetLen = contentLength.toInt()
+                val buf = ByteArray(targetLen)
+                var total = 0
+                while (total < targetLen) {
+                    val read = input.read(buf, total, targetLen - total)
+                    if (read < 0) break
+                    total += read
+                }
+                return if (total == targetLen) buf else buf.copyOf(total)
+            }
+            val out = ByteArrayOutputStream(minOf(maxAllowedBytes, 65_536))
+            val scratch = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(scratch)
+                if (read < 0) break
+                total += read
+                if (total > maxAllowedBytes) {
+                    throw IOException("Range response exceeded max segment bytes ($maxAllowedBytes)")
+                }
+                out.write(scratch, 0, read)
+            }
+            return out.toByteArray()
+        }
+    }
 }
 
 class ByteBoundedChunkCache(private val maxBytes: Int) {
@@ -97,6 +142,12 @@ class ByteBoundedChunkCache(private val maxBytes: Int) {
 
     @Synchronized
     fun currentBytes(): Long = totalBytes
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+        totalBytes = 0L
+    }
 }
 
 /**
@@ -111,13 +162,17 @@ class ClusterRangeDataSource(
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     class Factory(private val client: OkHttpClient) : DataSource.Factory {
-        internal val sharedExecutor: ExecutorService = Executors.newFixedThreadPool(4)
-        internal val inflightGate = Semaphore(6)
-        internal val chunkCache = ByteBoundedChunkCache(24 * 1024 * 1024)
+        internal val sharedExecutor: ExecutorService = Executors.newFixedThreadPool(3)
+        internal val inflightGate = Semaphore(3)
+        internal val chunkCache = ByteBoundedChunkCache(8 * 1024 * 1024)
         internal val knownLengths = ConcurrentHashMap<String, Long>()
         internal val originFallbackUntilMs = ConcurrentHashMap<String, Long>()
 
         override fun createDataSource(): DataSource = ClusterRangeDataSource(client, this)
+
+        fun clearCache() {
+            chunkCache.clear()
+        }
 
         fun shouldPreferLocalOrigin(canonicalKey: String): Boolean {
             val until = originFallbackUntilMs[canonicalKey] ?: return false
@@ -329,6 +384,10 @@ class ClusterRangeDataSource(
             bytesRemaining = (bytesRemaining - toCopy).coerceAtLeast(0L)
         }
         bytesTransferred(toCopy)
+        if (activeChunkOffset >= ready.size) {
+            activeChunkBytes = null
+            activeChunkOffset = 0
+        }
         return toCopy
     }
 
@@ -483,7 +542,16 @@ class ClusterRangeDataSource(
                 return ChunkSegment(ByteArray(0), totalFileSize)
             }
             val knownTotal = parseAndStoreTotal(r, start)
-            val bytes = r.body?.bytes() ?: ByteArray(0)
+            val bodyStream = r.body?.byteStream() ?: return ChunkSegment(ByteArray(0), knownTotal)
+            val maxBytes = (endInclusive - start + 1L).coerceAtMost(ClusterRangeMath.CHUNK_SIZE_BYTES).toInt().coerceAtLeast(1)
+            val contentLen = r.header("Content-Length")?.toLongOrNull() ?: -1L
+            val bytes = ClusterRangeMath.readBoundedSegment(
+                stream = bodyStream,
+                statusCode = r.code,
+                contentLength = contentLen,
+                maxAllowedBytes = maxBytes,
+                expectPartial = true,
+            )
             putCachedChunk(start, bytes)
             return ChunkSegment(bytes, knownTotal)
         }

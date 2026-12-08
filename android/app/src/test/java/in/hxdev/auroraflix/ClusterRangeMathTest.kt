@@ -96,5 +96,42 @@ class ClusterRangeMathTest {
         // Inserting "b" (6 bytes) exceeds 10-byte cap and must evict LRU "a".
         assertEquals(null, cache.get("a"))
         assertEquals(6L, cache.currentBytes())
+        cache.clear()
+        assertEquals(0L, cache.currentBytes())
+    }
+
+    @Test
+    fun boundedSegmentReaderRejectsOversizedHttp200AndStreamsExact206() {
+        val exact = ClusterRangeMath.readBoundedSegment(
+            stream = byteArrayOf(10, 20, 30, 40).inputStream(),
+            statusCode = 206,
+            contentLength = 4L,
+            maxAllowedBytes = 1024,
+            expectPartial = true,
+        )
+        assertEquals(4, exact.size)
+        assertEquals(40.toByte(), exact[3])
+
+        val rejected200 = runCatching {
+            ClusterRangeMath.readBoundedSegment(
+                stream = ByteArray(32).inputStream(),
+                statusCode = 200,
+                contentLength = 500_000_000L,
+                maxAllowedBytes = 1_048_576,
+                expectPartial = true,
+            )
+        }
+        assertTrue(rejected200.isFailure)
+
+        val rejectedUnknownOverflow = runCatching {
+            ClusterRangeMath.readBoundedSegment(
+                stream = ByteArray(128).inputStream(),
+                statusCode = 206,
+                contentLength = -1L,
+                maxAllowedBytes = 64,
+                expectPartial = true,
+            )
+        }
+        assertTrue(rejectedUnknownOverflow.isFailure)
     }
 }
