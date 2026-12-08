@@ -11,8 +11,13 @@ import android.net.Uri
 import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -97,8 +102,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -140,8 +147,10 @@ import `in`.hxdev.auroraflix.data.model.CatalogFileDto
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDetailDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
+import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
 import `in`.hxdev.auroraflix.ui.components.AuroraPosterImage
 import `in`.hxdev.auroraflix.ui.components.GoldQualityBadge
+import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldGlossBrush
@@ -225,6 +234,11 @@ fun PlayerScreen(
     var nextCountdownSec by remember { mutableIntStateOf(8) }
     val failedEditionIds = remember { mutableStateListOf<Int>() }
     var autoFallbackAttempted by remember { mutableStateOf(false) }
+
+    var showExitConfirm by remember { mutableStateOf(false) }
+    var wasPlayingBeforeExitPrompt by remember { mutableStateOf(false) }
+    var isExitingPlayer by remember { mutableStateOf(false) }
+    var progressSavedOnExit by remember { mutableStateOf(false) }
 
     val offlineRecord = remember(currentMsgId) { downloadManager.getCompletedItem(currentMsgId) }
 
@@ -492,12 +506,14 @@ fun PlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            val pos = exoPlayer.currentPosition
-            val dur = exoPlayer.duration
-            val fileId = latestActiveFile?.msgId ?: currentMsgId
-            if (fileId > 0 && pos > 5000L && dur > 0L) {
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    apiClient.saveProgress(titleId, fileId, pos, dur)
+            if (!progressSavedOnExit) {
+                val pos = exoPlayer.currentPosition
+                val dur = exoPlayer.duration
+                val fileId = latestActiveFile?.msgId ?: currentMsgId
+                if (fileId > 0 && pos > 5000L && dur > 0L) {
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        apiClient.saveProgress(titleId, fileId, pos, dur)
+                    }
                 }
             }
             exoPlayer.removeListener(listener)
@@ -616,9 +632,96 @@ fun PlayerScreen(
         )
     }
 
+    fun requestPlayerExit() {
+        if (isExitingPlayer) return
+        wasPlayingBeforeExitPrompt = exoPlayer.playWhenReady || exoPlayer.isPlaying
+        exoPlayer.playWhenReady = false
+        showExitConfirm = true
+    }
+
+    fun dismissExitConfirm() {
+        showExitConfirm = false
+        if (wasPlayingBeforeExitPrompt) {
+            exoPlayer.playWhenReady = true
+        }
+    }
+
+    fun triggerAnimatedExit() {
+        if (isExitingPlayer) return
+        showExitConfirm = false
+        exoPlayer.playWhenReady = false
+        val pos = exoPlayer.currentPosition
+        val dur = exoPlayer.duration
+        val fileId = latestActiveFile?.msgId ?: currentMsgId
+        if (!progressSavedOnExit && fileId > 0 && pos > 5000L && dur > 0L) {
+            progressSavedOnExit = true
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                apiClient.saveProgress(titleId, fileId, pos, dur)
+            }
+        }
+        isExitingPlayer = true
+    }
+
+    BackHandler(enabled = !isInPictureInPicture && !isExitingPlayer) {
+        when {
+            showExitConfirm -> dismissExitConfirm()
+            activeSheet != PlayerSheetType.NONE -> activeSheet = PlayerSheetType.NONE
+            locked -> {
+                locked = false
+                showHud = true
+                hudInteractionTick++
+            }
+            errorMsg != null -> triggerAnimatedExit()
+            else -> requestPlayerExit()
+        }
+    }
+
+    val exitScale by animateFloatAsState(
+        targetValue = if (isExitingPlayer) 0.84f else 1f,
+        animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing),
+        label = "playerExitScale",
+    )
+    val exitShiftY by animateDpAsState(
+        targetValue = if (isExitingPlayer) 26.dp else 0.dp,
+        animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing),
+        label = "playerExitShift",
+    )
+    val exitCorner by animateDpAsState(
+        targetValue = if (isExitingPlayer) 26.dp else 0.dp,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "playerExitCorner",
+    )
+    val exitVeilAlpha by animateFloatAsState(
+        targetValue = if (isExitingPlayer) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "playerExitVeil",
+    )
+    val exitShiftPx = with(LocalDensity.current) { exitShiftY.toPx() }
+
+    LaunchedEffect(isExitingPlayer) {
+        if (isExitingPlayer) {
+            delay(285L)
+            exoPlayer.stop()
+            onBack()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(ObsidianBg),
+    ) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = exitScale
+                scaleY = exitScale
+                translationY = exitShiftPx
+                alpha = 1f - (exitVeilAlpha * 0.92f)
+                shape = RoundedCornerShape(exitCorner)
+                clip = exitCorner > 0.dp
+            }
             .background(Color.Black),
     ) {
         val hudVisibleNow = showHud && !isInPictureInPicture && activeSheet == PlayerSheetType.NONE
@@ -943,7 +1046,9 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            IconButton(onClick = onBack) {
+                            IconButton(onClick = {
+                                if (errorMsg != null) triggerAnimatedExit() else requestPlayerExit()
+                            }) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                             }
                             Column {
@@ -1272,6 +1377,29 @@ fun PlayerScreen(
                 }
             }
         }
+        if (exitVeilAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBg.copy(alpha = exitVeilAlpha)),
+            )
+        }
+    }
+    AuroraExitConfirmDialog(
+        visible = showExitConfirm && !isExitingPlayer && !isInPictureInPicture,
+        eyebrow = "Leave Playback?",
+        title = "Exit ${detail?.title?.title ?: offlineRecord?.title ?: "Video Player"}",
+        subtitle = if (positionMs > 5000L) {
+            "Your resume position (${formatDurationMs(positionMs)}) will sync automatically."
+        } else {
+            "Return to title details?"
+        },
+        badgeText = "Paused",
+        stayText = "Keep Watching",
+        confirmText = "Save & Exit",
+        onDismiss = { dismissExitConfirm() },
+        onConfirm = { triggerAnimatedExit() },
+    )
     }
 }
 

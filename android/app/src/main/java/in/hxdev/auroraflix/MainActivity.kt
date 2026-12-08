@@ -5,8 +5,14 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +35,7 @@ import androidx.navigation.navArgument
 import `in`.hxdev.auroraflix.data.download.OfflineStatus
 import `in`.hxdev.auroraflix.di.AppContainer
 import `in`.hxdev.auroraflix.ui.components.AuroraBottomNavBar
+import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
 import `in`.hxdev.auroraflix.ui.components.AuroraSplashOverlay
 import `in`.hxdev.auroraflix.ui.screens.DetailScreen
 import `in`.hxdev.auroraflix.ui.screens.DownloadsScreen
@@ -113,7 +120,20 @@ class MainActivity : ComponentActivity() {
 
                 var hasCheckedProfilesOnLaunch by remember { mutableStateOf(AuroraLaunchSession.splashCompleted) }
                 var showSplashOverlay by remember { mutableStateOf(!AuroraLaunchSession.splashCompleted) }
+                var showAppExitDialog by remember { mutableStateOf(false) }
                 val isInitialLoggedIn = remember(startDest) { startDest == "home" }
+
+                val canPromptAppExit = backStack != null &&
+                    navController.previousBackStackEntry == null &&
+                    !currentRoute.startsWith("player/") &&
+                    !showSplashOverlay
+
+                BackHandler(enabled = canPromptAppExit) {
+                    showAppExitDialog = true
+                }
+                BackHandler(enabled = showAppExitDialog) {
+                    showAppExitDialog = false
+                }
 
                 LaunchedEffect(showSplashOverlay) {
                     if (showSplashOverlay) {
@@ -171,6 +191,9 @@ class MainActivity : ComponentActivity() {
                         NavHost(
                             navController = navController,
                             startDestination = startDest,
+                            popEnterTransition = {
+                                fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(240))
+                            },
                         ) {
                             composable("login") {
                                 LoginScreen(
@@ -314,6 +337,9 @@ class MainActivity : ComponentActivity() {
                                     navArgument("msgId") { type = NavType.IntType },
                                     navArgument("resumeMs") { type = NavType.LongType },
                                 ),
+                                popExitTransition = {
+                                    fadeOut(tween(200)) + scaleOut(targetScale = 0.90f, animationSpec = tween(200))
+                                },
                             ) { entry ->
                                 val tid = entry.arguments?.getLong("titleId") ?: 0L
                                 val msgId = entry.arguments?.getInt("msgId") ?: 0
@@ -335,6 +361,24 @@ class MainActivity : ComponentActivity() {
                     }
 
                     AuroraSplashOverlay(visible = showSplashOverlay)
+
+                    AuroraExitConfirmDialog(
+                        visible = showAppExitDialog,
+                        eyebrow = "AuroraFlix",
+                        title = "Exit AuroraFlix?",
+                        subtitle = if (activeDownloads > 0) {
+                            "$activeDownloads active offline download(s) will pause if you close the app now."
+                        } else {
+                            "Are you sure you want to close the app?"
+                        },
+                        stayText = "Stay in App",
+                        confirmText = "Exit App",
+                        onDismiss = { showAppExitDialog = false },
+                        onConfirm = {
+                            showAppExitDialog = false
+                            finish()
+                        },
+                    )
                 }
             }
         }
