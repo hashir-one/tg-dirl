@@ -31,12 +31,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +60,7 @@ import `in`.hxdev.auroraflix.ui.theme.ObsidianElevated
 import `in`.hxdev.auroraflix.ui.theme.TextPrimary
 import `in`.hxdev.auroraflix.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun SearchScreen(
@@ -72,6 +76,23 @@ fun SearchScreen(
     var items by remember { mutableStateOf<List<CatalogTitleDto>>(emptyList()) }
     var total by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+
+    fun toggleWatchlist(item: CatalogTitleDto) {
+        val next = !item.inMyList
+        items = items.map { if (it.id == item.id) it.copy(inMyList = next) else it }
+        scope.launch {
+            apiClient.setWatchlist(item.id, next)
+                .onSuccess { confirmed ->
+                    items = items.map { if (it.id == item.id) it.copy(inMyList = confirmed) else it }
+                    snackbar.showSnackbar(if (confirmed) "Added to My List" else "Removed from My List")
+                }
+                .onFailure {
+                    items = items.map { if (it.id == item.id) it.copy(inMyList = !next) else it }
+                }
+        }
+    }
 
     LaunchedEffect(query, selectedType, selectedGenre) {
         if (query.isNotBlank()) delay(220)
@@ -90,6 +111,7 @@ fun SearchScreen(
 
     Scaffold(
         containerColor = ObsidianBg,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             Column(
                 modifier = Modifier
@@ -190,6 +212,7 @@ fun SearchScreen(
                             PosterCard(
                                 item = item,
                                 onClick = { onOpenDetail(item.id) },
+                                onToggleWatchlist = { toggleWatchlist(item) },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }

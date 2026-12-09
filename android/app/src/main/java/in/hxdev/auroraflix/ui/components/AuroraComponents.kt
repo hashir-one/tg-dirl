@@ -2,12 +2,16 @@ package `in`.hxdev.auroraflix.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Diamond
@@ -62,8 +68,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -187,10 +195,83 @@ fun GoldQualityBadge(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun WatchlistBookmarkPill(
+    inMyList: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+) {
+    val popScale by animateFloatAsState(
+        targetValue = if (inMyList) 1.06f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "bookmarkScale",
+    )
+    Box(
+        modifier = modifier
+            .size(size)
+            .scale(popScale)
+            .clip(CircleShape)
+            .background(if (inMyList) GoldPrimary else Color(0xBD09090D))
+            .border(1.dp, if (inMyList) GoldBright else GoldBorder, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (inMyList) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+            contentDescription = if (inMyList) "Remove from My List" else "Add to My List",
+            tint = if (inMyList) GoldInk else TextPrimary,
+            modifier = Modifier.size(size * 0.56f),
+        )
+    }
+}
+
+@Composable
+fun PlayPauseMorphIcon(
+    isPause: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val t by animateFloatAsState(
+        targetValue = if (isPause) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "playPauseMorph",
+    )
+    Canvas(modifier = modifier) {
+        val sx = this.size.width / 24f
+        val sy = this.size.height / 24f
+        fun lx(x0: Float, x1: Float) = (x0 + (x1 - x0) * t) * sx
+        fun ly(y0: Float, y1: Float) = (y0 + (y1 - y0) * t) * sy
+
+        // Left half: Play triangle left half <-> Pause left bar
+        val leftPath = Path().apply {
+            moveTo(lx(7f, 6f), ly(4.5f, 5f))
+            lineTo(lx(12.5f, 10f), ly(8.25f, 5f))
+            lineTo(lx(12.5f, 10f), ly(15.75f, 19f))
+            lineTo(lx(7f, 6f), ly(19.5f, 19f))
+            close()
+        }
+        // Right half: Play triangle tip <-> Pause right bar
+        val rightPath = Path().apply {
+            moveTo(lx(12.5f, 14f), ly(8.25f, 5f))
+            lineTo(lx(19f, 18f), ly(12f, 5f))
+            lineTo(lx(19f, 18f), ly(12f, 19f))
+            lineTo(lx(12.5f, 14f), ly(15.75f, 19f))
+            close()
+        }
+        drawPath(leftPath, color = tint)
+        drawPath(rightPath, color = tint)
+    }
+}
+
+@Composable
 fun PosterCard(
     item: CatalogTitleDto,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleWatchlist: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -221,6 +302,15 @@ fun PosterCard(
                         )
                     )
             )
+            if (onToggleWatchlist != null) {
+                WatchlistBookmarkPill(
+                    inMyList = item.inMyList,
+                    onClick = onToggleWatchlist,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                )
+            }
             if (item.rating > 0.0) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

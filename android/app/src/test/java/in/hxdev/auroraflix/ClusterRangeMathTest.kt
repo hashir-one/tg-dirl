@@ -6,6 +6,7 @@ import `in`.hxdev.auroraflix.data.local.THEME_CYAN
 import `in`.hxdev.auroraflix.data.local.THEME_GOLD
 import `in`.hxdev.auroraflix.player.ByteBoundedChunkCache
 import `in`.hxdev.auroraflix.player.ClusterRangeMath
+import `in`.hxdev.auroraflix.player.MultiTapSeekCalculator
 import `in`.hxdev.auroraflix.ui.theme.paletteForTheme
 import `in`.hxdev.auroraflix.util.buildAudioTrackDisplayLabel
 import `in`.hxdev.auroraflix.util.formatDurationMs
@@ -133,5 +134,26 @@ class ClusterRangeMathTest {
             )
         }
         assertTrue(rejectedUnknownOverflow.isFailure)
+    }
+
+    @Test
+    fun cumulativeMultiTapSeekAccumulatesAndClampsCleanly() {
+        var st = MultiTapSeekCalculator.MultiTapState()
+        st = MultiTapSeekCalculator.registerTap(st, MultiTapSeekCalculator.SIDE_RIGHT, 10_000L, nowMs = 1_000L)
+        assertEquals(10_000L, st.accumulatedMs)
+        st = MultiTapSeekCalculator.registerTap(st, MultiTapSeekCalculator.SIDE_RIGHT, 10_000L, nowMs = 1_300L)
+        assertEquals(20_000L, st.accumulatedMs)
+        st = MultiTapSeekCalculator.registerTap(st, MultiTapSeekCalculator.SIDE_RIGHT, 10_000L, nowMs = 1_550L)
+        assertEquals(30_000L, st.accumulatedMs)
+        assertEquals(3, st.tapCount)
+
+        // Switching sides resets immediately to -10s
+        st = MultiTapSeekCalculator.registerTap(st, MultiTapSeekCalculator.SIDE_LEFT, 10_000L, nowMs = 1_750L)
+        assertEquals(-10_000L, st.accumulatedMs)
+        assertEquals(1, st.tapCount)
+
+        // Clamping guards 0..durationMs bounds
+        assertEquals(0L, MultiTapSeekCalculator.clampTargetPosition(5_000L, -20_000L, 120_000L))
+        assertEquals(120_000L, MultiTapSeekCalculator.clampTargetPosition(100_000L, 30_000L, 120_000L))
     }
 }

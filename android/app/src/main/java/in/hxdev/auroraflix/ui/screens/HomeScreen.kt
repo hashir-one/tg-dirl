@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -139,6 +141,41 @@ fun HomeScreen(
         }
     }
 
+    fun applyWatchlistLocally(src: CatalogHomeDto, item: CatalogTitleDto, add: Boolean): CatalogHomeDto {
+        val nextItem = item.copy(inMyList = add)
+        fun List<CatalogTitleDto>.patchList(): List<CatalogTitleDto> =
+            map { if (it.id == item.id) it.copy(inMyList = add) else it }
+        val nextMyList = if (add) {
+            listOf(nextItem) + src.myList.filterNot { it.id == item.id }
+        } else {
+            src.myList.filterNot { it.id == item.id }
+        }
+        return src.copy(
+            featured = src.featured?.let { if (it.id == item.id) it.copy(inMyList = add) else it },
+            continueWatching = src.continueWatching.patchList(),
+            myList = nextMyList,
+            recentlyAdded = src.recentlyAdded.patchList(),
+            movies = src.movies.patchList(),
+            series = src.series.patchList(),
+        )
+    }
+
+    fun toggleWatchlist(item: CatalogTitleDto) {
+        val next = !item.inMyList
+        home?.let { cur -> home = applyWatchlistLocally(cur, item, next) }
+        scope.launch {
+            apiClient.setWatchlist(item.id, next)
+                .onSuccess { confirmed ->
+                    home?.let { cur -> home = applyWatchlistLocally(cur, item, confirmed) }
+                    snackbar.showSnackbar(if (confirmed) "Added to My List" else "Removed from My List")
+                }
+                .onFailure { err ->
+                    home?.let { cur -> home = applyWatchlistLocally(cur, item, !next) }
+                    snackbar.showSnackbar("Watchlist failed: ${err.message ?: "Network error"}")
+                }
+        }
+    }
+
     LaunchedEffect(prefs.activeProfileId) { loadHome() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -201,6 +238,7 @@ fun HomeScreen(
                                     item = data.featured,
                                     onPlay = { onPlayTitle(data.featured) },
                                     onDetails = { onOpenDetail(data.featured.id) },
+                                    onToggleWatchlist = { toggleWatchlist(data.featured) },
                                 )
                             } else {
                                 Spacer(Modifier.statusBarsPadding().height(76.dp))
@@ -293,6 +331,7 @@ fun HomeScreen(
                                     items = data.myList,
                                     keyPrefix = "mylist",
                                     onOpenDetail = onOpenDetail,
+                                    onToggleWatchlist = ::toggleWatchlist,
                                 )
                             }
                         }
@@ -304,6 +343,7 @@ fun HomeScreen(
                                     items = data.recentlyAdded,
                                     keyPrefix = "recent",
                                     onOpenDetail = onOpenDetail,
+                                    onToggleWatchlist = ::toggleWatchlist,
                                 )
                             }
                         }
@@ -315,6 +355,7 @@ fun HomeScreen(
                                     items = data.movies,
                                     keyPrefix = "mov",
                                     onOpenDetail = onOpenDetail,
+                                    onToggleWatchlist = ::toggleWatchlist,
                                 )
                             }
                         }
@@ -326,6 +367,7 @@ fun HomeScreen(
                                     items = data.series,
                                     keyPrefix = "ser",
                                     onOpenDetail = onOpenDetail,
+                                    onToggleWatchlist = ::toggleWatchlist,
                                 )
                             }
                         }
@@ -429,6 +471,7 @@ private fun HeroBanner(
     item: CatalogTitleDto,
     onPlay: () -> Unit,
     onDetails: () -> Unit,
+    onToggleWatchlist: () -> Unit,
 ) {
     val screenH = LocalConfiguration.current.screenHeightDp
     val heroHeight = (screenH * 0.50f).dp.coerceIn(320.dp, 455.dp)
@@ -532,6 +575,27 @@ private fun HeroBanner(
                     Spacer(Modifier.width(6.dp))
                     Text("Versions & Info", fontWeight = FontWeight.SemiBold)
                 }
+                OutlinedButton(
+                    onClick = onToggleWatchlist,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (item.inMyList) GoldBright else GoldBorder,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (item.inMyList) GoldPrimary.copy(alpha = 0.22f) else Color(0xC213131A),
+                        contentColor = if (item.inMyList) GoldBright else TextPrimary,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.size(46.dp),
+                ) {
+                    Icon(
+                        imageVector = if (item.inMyList) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = if (item.inMyList) "In My List" else "Add to My List",
+                        tint = if (item.inMyList) GoldBright else TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -552,6 +616,7 @@ private fun PosterShelf(
     items: List<CatalogTitleDto>,
     keyPrefix: String,
     onOpenDetail: (Long) -> Unit,
+    onToggleWatchlist: (CatalogTitleDto) -> Unit,
 ) {
     ShelfHeader(title = title)
     LazyRow(
@@ -559,7 +624,11 @@ private fun PosterShelf(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(items, key = { "${keyPrefix}_${it.id}" }) { item ->
-            PosterCard(item = item, onClick = { onOpenDetail(item.id) })
+            PosterCard(
+                item = item,
+                onClick = { onOpenDetail(item.id) },
+                onToggleWatchlist = { onToggleWatchlist(item) },
+            )
         }
     }
     Spacer(Modifier.height(18.dp))

@@ -15,8 +15,10 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,8 +28,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,15 +62,15 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
@@ -100,6 +104,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -147,9 +152,11 @@ import `in`.hxdev.auroraflix.data.model.CatalogFileDto
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDetailDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
+import `in`.hxdev.auroraflix.player.MultiTapSeekCalculator
 import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
 import `in`.hxdev.auroraflix.ui.components.AuroraPosterImage
 import `in`.hxdev.auroraflix.ui.components.GoldQualityBadge
+import `in`.hxdev.auroraflix.ui.components.PlayPauseMorphIcon
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
@@ -169,6 +176,7 @@ import `in`.hxdev.auroraflix.util.formatLanguageDisplay
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -209,19 +217,30 @@ fun PlayerScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var buffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(false) }
+    var playWhenReadyState by remember { mutableStateOf(true) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(initialResumeMs) }
     var playbackEnded by remember { mutableStateOf(false) }
+    var inMyList by remember(titleId) { mutableStateOf(false) }
 
     var showHud by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var locked by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(PlayerSheetType.NONE) }
     var seekDragPos by remember { mutableStateOf<Float?>(null) }
-    var seekIndicator by remember { mutableStateOf<String?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var resizeBanner by remember { mutableStateOf<String?>(null) }
+
+    var multiTapState by remember { mutableStateOf(MultiTapSeekCalculator.MultiTapState()) }
+    var multiTapAnchorPosMs by remember { mutableLongStateOf(initialResumeMs) }
+    var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
+    var skipBurstTick by remember { mutableIntStateOf(0) }
+    var lastRawTapAtMs by remember { mutableLongStateOf(0L) }
+    var lastRawTapSide by remember { mutableIntStateOf(MultiTapSeekCalculator.SIDE_NONE) }
+    var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
+    var playPulseTick by remember { mutableIntStateOf(0) }
+    var playHaloVisible by remember { mutableStateOf(false) }
 
     var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
     var appliedPreferredAudioForMsg by remember { mutableIntStateOf(0) }
@@ -350,7 +369,10 @@ fun PlayerScreen(
 
     LaunchedEffect(titleId) {
         apiClient.getTitleDetail(titleId)
-            .onSuccess { detail = it }
+            .onSuccess {
+                detail = it
+                inMyList = it.title.inMyList
+            }
             .onFailure {
                 if (offlineRecord == null) {
                     errorMsg = it.message ?: "Unable to fetch stream metadata"
@@ -448,6 +470,10 @@ fun PlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playWhenReadyState = playWhenReady
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -549,10 +575,23 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(seekIndicator) {
-        if (seekIndicator != null) {
-            delay(750L)
-            seekIndicator = null
+    LaunchedEffect(skipBurstTick) {
+        val target = pendingSeekTargetMs
+        if (target != null && multiTapState.tapCount > 0) {
+            delay(180L)
+            exoPlayer.seekTo(target)
+            positionMs = target
+            delay(720L)
+            multiTapState = MultiTapSeekCalculator.MultiTapState()
+            pendingSeekTargetMs = null
+        }
+    }
+
+    LaunchedEffect(playPulseTick) {
+        if (playPulseTick > 0) {
+            playHaloVisible = true
+            delay(320L)
+            playHaloVisible = false
         }
     }
 
@@ -637,6 +676,26 @@ fun PlayerScreen(
         wasPlayingBeforeExitPrompt = exoPlayer.playWhenReady || exoPlayer.isPlaying
         exoPlayer.playWhenReady = false
         showExitConfirm = true
+    }
+
+    fun triggerAccumulatedSkip(side: Int) {
+        val now = System.currentTimeMillis()
+        val base = if (multiTapState.tapCount == 0 || multiTapState.side != side || (now - multiTapState.lastTapAtMs) > 800L) {
+            exoPlayer.currentPosition.coerceAtLeast(0L).also { multiTapAnchorPosMs = it }
+        } else {
+            multiTapAnchorPosMs
+        }
+        val next = MultiTapSeekCalculator.registerTap(
+            prev = multiTapState,
+            side = side,
+            stepMs = skipMs,
+            nowMs = now,
+            windowMs = 800L,
+        )
+        multiTapState = next
+        pendingSeekTargetMs = MultiTapSeekCalculator.clampTargetPosition(base, next.accumulatedMs, durationMs)
+        skipBurstTick++
+        hudInteractionTick++
     }
 
     fun dismissExitConfirm() {
@@ -756,30 +815,49 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Gesture capture layer (Tap / Double-tap seek / Left-Right vertical Brightness & Volume sliders)
+        // Gesture capture layer (Instant multi-tap 10->20->30s seek / HUD toggle / Brightness & Volume vertical drag)
         if (!isInPictureInPicture) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(locked, skipMs) {
-                        detectTapGestures(
-                            onTap = {
+                    .pointerInput(locked, skipMs, durationMs) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                            val tapSide = if (up.position.x < size.width / 2f) {
+                                MultiTapSeekCalculator.SIDE_LEFT
+                            } else {
+                                MultiTapSeekCalculator.SIDE_RIGHT
+                            }
+                            if (locked) {
                                 showHud = !showHud
                                 hudInteractionTick++
-                            },
-                            onDoubleTap = { offset ->
-                                if (locked) return@detectTapGestures
-                                val w = size.width
-                                if (offset.x < w / 2f) {
-                                    exoPlayer.seekTo((exoPlayer.currentPosition - skipMs).coerceAtLeast(0L))
-                                    seekIndicator = "-${prefs.skipSeconds}s"
-                                } else {
-                                    exoPlayer.seekTo(exoPlayer.currentPosition + skipMs)
-                                    seekIndicator = "+${prefs.skipSeconds}s"
+                                return@awaitEachGesture
+                            }
+                            val now = System.currentTimeMillis()
+                            val continuingBurst = multiTapState.tapCount > 0 &&
+                                multiTapState.side == tapSide &&
+                                (now - multiTapState.lastTapAtMs) <= 800L
+                            val isSecondTapInWindow = !continuingBurst &&
+                                lastRawTapSide == tapSide &&
+                                (now - lastRawTapAtMs) <= 280L
+
+                            if (continuingBurst || isSecondTapInWindow) {
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = null
+                                lastRawTapAtMs = 0L
+                                triggerAccumulatedSkip(tapSide)
+                            } else {
+                                lastRawTapAtMs = now
+                                lastRawTapSide = tapSide
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = scope.launch {
+                                    delay(250L)
+                                    showHud = !showHud
+                                    hudInteractionTick++
                                 }
-                                hudInteractionTick++
-                            },
-                        )
+                            }
+                        }
                     }
                     .pointerInput(locked) {
                         detectVerticalDragGestures { change, dragAmount ->
@@ -848,8 +926,95 @@ fun PlayerScreen(
             )
         }
 
-        // Top-center double-tap seek or resize pill (never collides with center Pause button)
-        (seekIndicator ?: resizeBanner)?.let { txt ->
+        // Curved Left / Right Cumulative Multi-Tap Seek Ripples (-10s -> -20s -> -30s / +10s -> +20s -> +30s)
+        AnimatedVisibility(
+            visible = multiTapState.tapCount > 0 && multiTapState.side == MultiTapSeekCalculator.SIDE_LEFT,
+            enter = fadeIn(tween(130)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .fillMaxWidth(0.42f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topEnd = 220.dp, bottomEnd = 220.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to GoldPrimary.copy(alpha = 0.30f),
+                            0.72f to GoldPrimary.copy(alpha = 0.12f),
+                            1.0f to Color.Transparent,
+                        )
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("\u00AB\u00AB", color = GoldBright, fontWeight = FontWeight.Black, fontSize = 22.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "${(multiTapState.accumulatedMs / 1000L)}s",
+                        color = Color.White,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 20.sp,
+                    )
+                    pendingSeekTargetMs?.let { target ->
+                        Text(
+                            "\u2192 ${formatDurationMs(target)}",
+                            color = GoldBright,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = multiTapState.tapCount > 0 && multiTapState.side == MultiTapSeekCalculator.SIDE_RIGHT,
+            enter = fadeIn(tween(130)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .fillMaxWidth(0.42f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topStart = 220.dp, bottomStart = 220.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color.Transparent,
+                            0.28f to GoldPrimary.copy(alpha = 0.12f),
+                            1.0f to GoldPrimary.copy(alpha = 0.30f),
+                        )
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("\u00BB\u00BB", color = GoldBright, fontWeight = FontWeight.Black, fontSize = 22.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "+${(multiTapState.accumulatedMs / 1000L)}s",
+                        color = Color.White,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 20.sp,
+                    )
+                    pendingSeekTargetMs?.let { target ->
+                        Text(
+                            "\u2192 ${formatDurationMs(target)}",
+                            color = GoldBright,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Top-center resize banner pill (never collides with center Play/Pause button)
+        resizeBanner?.let { txt ->
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -864,7 +1029,8 @@ fun PlayerScreen(
             }
         }
 
-        if (buffering && errorMsg == null) {
+        // Only show standalone dead-center spinner when HUD is hidden (otherwise integrated ring wraps Play/Pause button cleanly)
+        if (buffering && errorMsg == null && (!showHud || isInPictureInPicture)) {
             CircularProgressIndicator(
                 color = GoldBright,
                 modifier = Modifier.align(Alignment.Center),
@@ -1077,6 +1243,22 @@ fun PlayerScreen(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                val next = !inMyList
+                                inMyList = next
+                                hudInteractionTick++
+                                scope.launch {
+                                    apiClient.setWatchlist(titleId, next)
+                                        .onSuccess { confirmed -> inMyList = confirmed }
+                                        .onFailure { inMyList = !next }
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = if (inMyList) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    contentDescription = if (inMyList) "In My List" else "Add to My List",
+                                    tint = if (inMyList) GoldBright else Color.White,
+                                )
+                            }
                             IconButton(onClick = { locked = true; hudInteractionTick++ }) {
                                 Icon(Icons.Rounded.Lock, contentDescription = "Lock Screen", tint = Color.White)
                             }
@@ -1096,6 +1278,21 @@ fun PlayerScreen(
                     }
 
                     // Center Transport Controls
+                    val showAsPause = (playWhenReadyState || isPlaying) && !playbackEnded
+                    val playBtnScale by animateFloatAsState(
+                        targetValue = if (playHaloVisible) 0.90f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "playBtnScale",
+                    )
+                    val haloScale by animateFloatAsState(
+                        targetValue = if (playHaloVisible) 1.42f else 1.0f,
+                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                        label = "playHaloScale",
+                    )
+
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(32.dp),
@@ -1103,40 +1300,60 @@ fun PlayerScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             IconButton(
-                                onClick = {
-                                    exoPlayer.seekTo((exoPlayer.currentPosition - skipMs).coerceAtLeast(0L))
-                                    hudInteractionTick++
-                                },
+                                onClick = { triggerAccumulatedSkip(MultiTapSeekCalculator.SIDE_LEFT) },
                                 modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0x77000000)),
                             ) {
                                 Icon(Icons.Rounded.Replay10, contentDescription = "Rewind", tint = Color.White, modifier = Modifier.size(30.dp))
                             }
                             Text("-${prefs.skipSeconds}s", color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp)
                         }
-                        IconButton(
-                            onClick = {
-                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                                hudInteractionTick++
-                            },
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(GoldGlossBrush)
-                                .border(2.dp, GoldBright, CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Play or Pause",
-                                tint = GoldInk,
-                                modifier = Modifier.size(38.dp),
-                            )
+                        Box(contentAlignment = Alignment.Center) {
+                            if (playHaloVisible) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .scale(haloScale)
+                                        .clip(CircleShape)
+                                        .border(2.dp, GoldBright.copy(alpha = 0.55f), CircleShape),
+                                )
+                            }
+                            if (buffering && playWhenReadyState) {
+                                CircularProgressIndicator(
+                                    color = GoldBright,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(78.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (exoPlayer.playWhenReady) {
+                                        exoPlayer.pause()
+                                    } else {
+                                        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                            exoPlayer.seekTo(0L)
+                                        }
+                                        exoPlayer.play()
+                                    }
+                                    playPulseTick++
+                                    hudInteractionTick++
+                                },
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .scale(playBtnScale)
+                                    .clip(CircleShape)
+                                    .background(GoldGlossBrush)
+                                    .border(2.dp, GoldBright, CircleShape),
+                            ) {
+                                PlayPauseMorphIcon(
+                                    isPause = showAsPause,
+                                    tint = GoldInk,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             IconButton(
-                                onClick = {
-                                    exoPlayer.seekTo(exoPlayer.currentPosition + skipMs)
-                                    hudInteractionTick++
-                                },
+                                onClick = { triggerAccumulatedSkip(MultiTapSeekCalculator.SIDE_RIGHT) },
                                 modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0x77000000)),
                             ) {
                                 Icon(Icons.Rounded.Forward10, contentDescription = "Forward", tint = Color.White, modifier = Modifier.size(30.dp))

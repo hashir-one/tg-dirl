@@ -360,7 +360,7 @@ fun MyProfileScreen(
                     ) {
                         Text("Double-Tap Seek Step", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(10, 15, 30).forEach { sec ->
+                            listOf(10, 15, 20, 30).forEach { sec ->
                                 val active = prefs.skipSeconds == sec
                                 Box(
                                     modifier = Modifier
