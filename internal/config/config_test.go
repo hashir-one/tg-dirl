@@ -260,3 +260,55 @@ func TestAdminPathStealthAndAppReleaseConfig(t *testing.T) {
 		t.Fatalf("persisted app release mismatch: %+v", app)
 	}
 }
+
+func TestKoyebDomainWorkerDefaultsAndValidation(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("API_ID", "123456")
+	t.Setenv("API_HASH", "test-api-hash")
+	t.Setenv("BOT_TOKEN", "111:primary")
+	t.Setenv("MULTI_TOKENS", "222:w1, 111:primary, 333:w2")
+	t.Setenv("MULTI_TOKEN_1", "222:w1")
+	t.Setenv("MULTI_TOKEN_2", "444:w3")
+	t.Setenv("LOG_CHANNEL", "-1006006405126")
+	t.Setenv("BASE_URL", "")
+	t.Setenv("KOYEB_PUBLIC_DOMAIN", "wa-edge.koyeb.app")
+	t.Setenv("BOT_MODE", "worker")
+	t.Setenv("KEEPALIVE_ENABLED", "")
+
+	cfgWorker, err := Load("")
+	if err != nil {
+		t.Fatalf("Load worker config failed: %v", err)
+	}
+	if cfgWorker.GetBaseURL() != "https://wa-edge.koyeb.app" {
+		t.Fatalf("expected Koyeb BaseURL auto-detection, got %q", cfgWorker.GetBaseURL())
+	}
+	if enabled, _, _, _ := cfgWorker.GetKeepAliveConfig(); enabled {
+		t.Fatal("expected worker mode to default KEEPALIVE_ENABLED=false")
+	}
+	if len(cfgWorker.MultiTokens) != 3 || cfgWorker.MultiTokens[0] != "222:w1" || cfgWorker.MultiTokens[2] != "444:w3" {
+		t.Fatalf("expected deduplicated 3 extra multi-tokens, got %+v", cfgWorker.MultiTokens)
+	}
+
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("BOT_MODE", "full")
+	cfgFull, err := Load("")
+	if err != nil {
+		t.Fatalf("Load full config failed: %v", err)
+	}
+	if enabled, _, _, _ := cfgFull.GetKeepAliveConfig(); !enabled {
+		t.Fatal("expected full mode to default KEEPALIVE_ENABLED=true")
+	}
+
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("BOT_MODE", "invalid-mode")
+	if _, err := Load(""); err == nil {
+		t.Fatal("expected error for invalid BOT_MODE")
+	}
+
+	t.Setenv("BOT_MODE", "full")
+	t.Setenv("WORKER_ROUTING_MODE", "bad-routing")
+	if _, err := Load(""); err == nil {
+		t.Fatal("expected error for invalid WORKER_ROUTING_MODE")
+	}
+}
+

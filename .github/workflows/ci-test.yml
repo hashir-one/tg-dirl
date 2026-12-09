@@ -1,0 +1,67 @@
+name: Go CI Test & Build
+
+on:
+  push:
+    branches:
+      - "**" # Covers main and all feature branches
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-go-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Vet, Test (-race) & Linux Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify Go modules
+        run: go mod verify
+
+      - name: Run static analysis (go vet)
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -v ./...
+
+      - name: Verify all packages compile for Linux
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build ./...
+
+      - name: Build main bot & worker Linux binaries into temp bin/
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir -p bin
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          LDFLAGS="-s -w -X tg-dirl/internal/version.Commit=${SHORT_SHA} -X tg-dirl/internal/version.BuildTime=${BUILD_TIME}"
+
+          go build -trimpath -ldflags="${LDFLAGS}" -o bin/tg-dirl ./cmd/bot
+          go build -trimpath -ldflags="${LDFLAGS}" -o bin/tg-dirl-worker ./cmd/bot
+          go build -trimpath -ldflags="-s -w" -o bin/addbots ./cmd/addbots
+
+          ls -lh bin/
+          file bin/*
+          rm -rf bin

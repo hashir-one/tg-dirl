@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gotd/td/telegram/message/entity"
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/tg"
+	"go.uber.org/zap"
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
@@ -190,3 +192,75 @@ func TestDynamicAdminSSOReplyAndAppReleaseCard(t *testing.T) {
 		t.Fatalf("unexpected APK download URL button: %q", urlBtn.URL)
 	}
 }
+
+func TestHandlerRateLimitCommandParseAndBatchCollection(t *testing.T) {
+	if got := parseCommand("/start@AuroraFlixBot app"); got != "/start" {
+		t.Fatalf("parseCommand with mention = %q, want /start", got)
+	}
+	if got := parseCommand("  /LINK   123 "); got != "/link" {
+		t.Fatalf("parseCommand uppercase = %q, want /link", got)
+	}
+	if got := parseCommand("   "); got != "" {
+		t.Fatalf("parseCommand empty = %q, want empty", got)
+	}
+
+	privSender, isPriv := extractSenderAndPrivacy(&tg.Message{
+		ID:     1,
+		PeerID: &tg.PeerUser{UserID: 9001},
+	})
+	if privSender != 9001 || !isPriv {
+		t.Fatalf("expected (9001, true), got (%d, %v)", privSender, isPriv)
+	}
+	chanSender, isChanPriv := extractSenderAndPrivacy(&tg.Message{
+		ID:     2,
+		PeerID: &tg.PeerChannel{ChannelID: 777},
+		FromID: &tg.PeerUser{UserID: 9002},
+	})
+	if chanSender != 9002 || isChanPriv {
+		t.Fatalf("expected (9002, false), got (%d, %v)", chanSender, isChanPriv)
+	}
+
+	msgsRes := &tg.MessagesChannelMessages{
+		Messages: []tg.MessageClass{
+			&tg.Message{ID: 10, Media: &tg.MessageMediaDocument{}},
+			&tg.Message{ID: 11, Message: "plain text without media"},
+			&tg.Message{ID: 12, Media: &tg.MessageMediaPhoto{}},
+		},
+	}
+	collected := collectMessagesFromResult(msgsRes, []int{12, 11, 10})
+	if len(collected) != 2 || collected[0].ID != 12 || collected[1].ID != 10 {
+		t.Fatalf("unexpected collected batch media order/count: %+v", collected)
+	}
+
+	cfg := &config.Config{
+		UserRateLimitPerMn: 2,
+		OwnerIDs:           map[int64]struct{}{2139560486: {}},
+	}
+	h := NewHandler(cfg, zap.NewNop(), nil, nil, nil, nil, nil, nil, tg.NewUpdateDispatcher())
+
+	// Non-owner bursts up to 2 calls/min then throttles; owner always passes.
+	if !h.allowRate(5001) || !h.allowRate(5001) {
+		t.Fatal("expected initial burst of 2 requests to be allowed")
+	}
+	if h.allowRate(5001) {
+		t.Fatal("expected 3rd consecutive request to be rate limited")
+	}
+	for i := 0; i < 10; i++ {
+		if !h.allowRate(2139560486) {
+			t.Fatalf("expected owner to bypass rate limit at iter %d", i)
+		}
+	}
+
+	// Concurrent allowRate calls under dynamic rate-limit change must remain race-free.
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			_ = h.allowRate(6000 + id)
+			_ = h.allowRate(6000 + id)
+		}(int64(g))
+	}
+	wg.Wait()
+}
+

@@ -335,3 +335,48 @@ func TestStreamRangeSubChunkFastPathForSmallProbes(t *testing.T) {
 		t.Fatalf("expected 1 sub-chunk fetch and 0 full-chunk fetches, got sub=%d full=%d", sf.subCalls, sf.fullHits)
 	}
 }
+
+func TestChunkCacheAndBufferPoolRace(t *testing.T) {
+	bp := NewBufferPool()
+	bufPtr := bp.Get()
+	if bufPtr == nil || len(*bufPtr) != int(ChunkSize) {
+		t.Fatalf("unexpected BufferPool buffer len")
+	}
+	bp.Put(bufPtr)
+
+	cc := NewChunkCache(2)
+	k1 := ChunkKey{ChannelID: -1001, MsgID: 10, Index: 0}
+	cc.Add(k1, []byte("chunk-zero-bytes"))
+	got, ok := cc.Get(k1)
+	if !ok || string(got) != "chunk-zero-bytes" {
+		t.Fatalf("expected cached chunk-zero-bytes, got %q ok=%v", string(got), ok)
+	}
+	_, _ = cc.Get(ChunkKey{ChannelID: -1001, MsgID: 10, Index: 99})
+
+	entries, capMB, hits, misses := cc.Stats()
+	if entries != 1 || capMB != 2 || hits != 1 || misses != 1 {
+		t.Fatalf("unexpected cache stats: entries=%d cap=%d hits=%d misses=%d", entries, capMB, hits, misses)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			key := ChunkKey{ChannelID: -1002, MsgID: 20, Index: int64(id)}
+			cc.Add(key, []byte("concurrent-chunk"))
+			_, _ = cc.Get(key)
+			_, _, _, _ = cc.Stats()
+			p := bp.Get()
+			bp.Put(p)
+		}(g)
+	}
+	wg.Wait()
+
+	cc.Resize(4)
+	cc.Resize(0)
+	if _, hit := cc.Get(k1); hit {
+		t.Fatal("expected cache miss after Resize(0) clears LRU")
+	}
+}
+

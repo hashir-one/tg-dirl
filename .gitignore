@@ -4,6 +4,7 @@
 data/
 sessions/
 dist/
+bin/
 *.session.json
 *.exe
 *.jks
