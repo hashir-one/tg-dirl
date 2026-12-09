@@ -287,6 +287,7 @@
       <div class="brand">
         <span id="hdrBrand">tg-dirl</span>
         <span id="hdrReadyBadge" class="badge badge-ok">Ready</span>
+        <span id="hdrVersionBadge" class="badge badge-info mono hidden"></span>
         <span id="hdrMaintBadge" class="badge badge-warn hidden">Maintenance</span>
       </div>
       <div class="hdr-actions">
@@ -698,7 +699,7 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>Bots</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
+                <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
               </thead>
               <tbody id="remoteWorkersTable"></tbody>
             </table>
@@ -799,6 +800,7 @@
       let pollTimer = null;
       let currentTab = 'overview';
       let lastPingMap = {};
+      let primaryBuild = { version: '', commit: '', version_label: '' };
 
       function showToast(msg) {
         toast.textContent = msg;
@@ -939,6 +941,16 @@
           const readyBadge = document.getElementById('hdrReadyBadge');
           readyBadge.textContent = d.ready ? 'Ready' : 'Starting';
           readyBadge.className = 'badge ' + (d.ready ? 'badge-ok' : 'badge-warn');
+          primaryBuild = {
+            version: d.version || '',
+            commit: d.commit || '',
+            version_label: d.version_label || '',
+          };
+          const verBadge = document.getElementById('hdrVersionBadge');
+          if (verBadge) {
+            verBadge.textContent = primaryBuild.version_label || '';
+            verBadge.classList.toggle('hidden', !primaryBuild.version_label);
+          }
           document.getElementById('hdrMaintBadge').classList.toggle('hidden', !d.maintenance_mode);
 
           const mbps = (d.live_bps / 1048576).toFixed(2);
@@ -1030,19 +1042,58 @@
             wBody.appendChild(tr);
           });
 
-          renderRemoteWorkers(d.remote_workers || []);
+          renderRemoteWorkers(d.remote_workers || [], primaryBuild);
           renderKeepAlive(d.keepalive || null);
         } catch (_) {}
       }
 
-      function renderRemoteWorkers(nodes) {
+      function commitsMatch(a, b) {
+        const na = (a || '').trim().toLowerCase();
+        const nb = (b || '').trim().toLowerCase();
+        if (!na || !nb || na === 'unknown' || nb === 'unknown') return false;
+        if (na.length >= 7 && nb.length >= 7) return na.startsWith(nb) || nb.startsWith(na);
+        return na === nb;
+      }
+
+      function workerVersionStatus(n, ref) {
+        const lbl = (n.version_label || '').trim() || (n.version ? (`v${n.version}` + (n.commit ? ` (${n.commit})` : '')) : '');
+        if (!lbl) {
+          return {
+            label: '',
+            badgeText: n.healthy ? 'Legacy (no version)' : '',
+            badgeClass: 'badge-warn',
+          };
+        }
+        if (!ref || (!ref.version && !ref.commit)) {
+          return { label: lbl, badgeText: '', badgeClass: '' };
+        }
+        const verSame = !!ref.version && !!n.version && n.version.trim() === ref.version.trim();
+        const refHasSha = !!(ref.commit || '').trim();
+        const nodeHasSha = !!(n.commit || '').trim();
+        if (refHasSha && nodeHasSha) {
+          if (verSame && commitsMatch(n.commit, ref.commit)) {
+            return { label: lbl, badgeText: 'Latest', badgeClass: 'badge-ok' };
+          }
+          return { label: lbl, badgeText: 'Outdated', badgeClass: 'badge-warn' };
+        }
+        if (verSame && !refHasSha && !nodeHasSha) {
+          return { label: lbl, badgeText: 'Latest', badgeClass: 'badge-ok' };
+        }
+        if (verSame) {
+          return { label: lbl, badgeText: 'Release Match', badgeClass: 'badge-info' };
+        }
+        return { label: lbl, badgeText: 'Outdated', badgeClass: 'badge-warn' };
+      }
+
+      function renderRemoteWorkers(nodes, refBuild) {
         const rBody = document.getElementById('remoteWorkersTable');
         if (!rBody) return;
+        const ref = refBuild || primaryBuild;
         rBody.innerHTML = '';
         if (!nodes.length) {
           const tr = document.createElement('tr');
           const td = el('td', 'No remote worker nodes configured. Add WORKER_NODES under Settings.');
-          td.colSpan = 8;
+          td.colSpan = 9;
           td.style.color = 'var(--muted)';
           tr.appendChild(td);
           rBody.appendChild(tr);
@@ -1055,6 +1106,25 @@
           stTd.appendChild(el('span', n.healthy ? 'Online' : (n.error || 'Offline'), 'badge ' + (n.healthy ? 'badge-ok' : 'badge-err')));
           tr.appendChild(stTd);
           tr.appendChild(el('td', n.mode || '-'));
+          const verTd = document.createElement('td');
+          const vs = workerVersionStatus(n, ref);
+          if (vs.label) {
+            const verTxt = el('span', vs.label, 'mono');
+            verTd.appendChild(verTxt);
+            if (vs.badgeText) {
+              const sp = el('span', vs.badgeText, 'badge ' + vs.badgeClass);
+              sp.style.marginLeft = '6px';
+              verTd.appendChild(sp);
+            }
+          } else if (vs.badgeText) {
+            verTd.appendChild(el('span', vs.badgeText, 'badge ' + vs.badgeClass));
+          } else {
+            verTd.textContent = '-';
+          }
+          if (n.build_time) {
+            verTd.title = `Built: ${n.build_time}`;
+          }
+          tr.appendChild(verTd);
           tr.appendChild(el('td', n.bot_workers ? `${n.bot_workers}` : '-', 'mono'));
           tr.appendChild(el('td', n.active_streams || 0));
           tr.appendChild(el('td', n.latency_ms ? `${n.latency_ms} ms` : '-', 'mono'));
@@ -1183,6 +1253,7 @@
             ['TG_FILE_POOL_SIZE', b.tg_file_pool_size],
             ['HTTP Listen Port', b.port],
             ['Bot Mode / Node Key', `${b.bot_mode || 'full'} (${b.node_key || '-'})`],
+            ['Binary Build Version', d.version_label || primaryBuild.version_label || '-'],
             ['Database Backend', b.database_mode || 'Local JSON'],
             ['SESSION_DIR', b.session_dir || '(in-memory / ephemeral)'],
             ['DATA_DIR', b.data_dir],
@@ -1342,7 +1413,14 @@
         try {
           showToast('Probing remote worker /healthz...');
           const res = await api(`${ADMIN_BASE}/api/remote-workers/probe`, { method: 'POST' });
-          renderRemoteWorkers(res.remote_workers || []);
+          if (res.version || res.commit || res.version_label) {
+            primaryBuild = {
+              version: res.version || primaryBuild.version,
+              commit: res.commit || primaryBuild.commit,
+              version_label: res.version_label || primaryBuild.version_label,
+            };
+          }
+          renderRemoteWorkers(res.remote_workers || [], primaryBuild);
           showToast('Remote worker probe complete');
         } catch (err) {
           showToast(err.message);

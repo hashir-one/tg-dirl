@@ -10,9 +10,17 @@ RUN go mod download
 COPY . .
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
+ARG APP_VERSION=""
+ARG GIT_COMMIT=""
+ARG BUILD_TIME=""
+RUN LDFLAGS="-s -w"; \
+    BT="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
+    if [ -n "${APP_VERSION}" ]; then LDFLAGS="${LDFLAGS} -X tg-dirl/internal/version.Version=${APP_VERSION}"; fi; \
+    if [ -n "${GIT_COMMIT}" ]; then LDFLAGS="${LDFLAGS} -X tg-dirl/internal/version.Commit=${GIT_COMMIT}"; fi; \
+    if [ -n "${BT}" ]; then LDFLAGS="${LDFLAGS} -X tg-dirl/internal/version.BuildTime=${BT}"; fi; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -trimpath \
-    -ldflags="-s -w" \
+    -ldflags="${LDFLAGS}" \
     -o /out/tg-dirl ./cmd/bot && \
     mkdir -p /data/sessions && \
     chown -R 65532:65532 /data

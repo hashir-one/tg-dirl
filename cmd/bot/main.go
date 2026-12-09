@@ -26,6 +26,7 @@ import (
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
 	tginternal "tg-dirl/internal/tg"
+	"tg-dirl/internal/version"
 )
 
 func main() {
@@ -121,6 +122,14 @@ func runServer(envPath string) error {
 	logSink := state.NewLogSink(cfg.AtomicLogLevel)
 	log := newTeeLogger(cfg.AtomicLogLevel, logSink)
 	defer func() { _ = log.Sync() }()
+
+	buildInfo := version.Current()
+	log.Info("Starting tg-dirl",
+		zap.String("version", buildInfo.Version),
+		zap.String("commit", buildInfo.Commit),
+		zap.String("version_label", buildInfo.Label),
+		zap.String("build_time", buildInfo.BuildTime),
+	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

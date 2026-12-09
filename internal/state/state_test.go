@@ -287,3 +287,28 @@ func TestStoreBufferedDeltaFlushAndRetry(t *testing.T) {
 		t.Fatalf("expected re-queued deltas flushed once, got dl=%d bytes=%d daily=%d", fdb.dlTotal, fdb.bytes, fdb.daily)
 	}
 }
+
+func TestNodePoolParsesWorkerVersionMetadata(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","version":"2.1.0","commit":"39aac29","version_label":"v2.1.0 (39aac29)","build_time":"2026-12-09T07:10:00Z","bot_workers":10,"active_streams":2}`))
+	}))
+	defer srv.Close()
+
+	np := NewNodePool(func() string { return "https://oracle.example" }, []string{srv.URL})
+	np.ProbeAll(context.Background())
+
+	statuses := np.Statuses()
+	if len(statuses) != 1 {
+		t.Fatalf("expected 1 worker status, got %d", len(statuses))
+	}
+	st := statuses[0]
+	if !st.Healthy || st.Version != "2.1.0" || st.Commit != "39aac29" || st.VersionLabel != "v2.1.0 (39aac29)" || st.BuildTime != "2026-12-09T07:10:00Z" {
+		t.Fatalf("unexpected parsed worker version metadata: %+v", st)
+	}
+}
+

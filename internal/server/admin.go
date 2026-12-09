@@ -19,6 +19,7 @@ import (
 	"tg-dirl/internal/db"
 	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
+	"tg-dirl/internal/version"
 	"tg-dirl/internal/web"
 )
 
@@ -364,11 +365,16 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		dbConnected = s.state.DatabaseHealthy(r.Context())
 	}
 
+	buildInfo := version.Current()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":                  s.isReady(),
 		"uptime_sec":             int64(time.Since(s.startedAt).Seconds()),
 		"brand_name":             s.cfg.GetBrandName(),
 		"bot_mode":               map[bool]string{true: "worker", false: "full"}[s.cfg.IsWorkerMode()],
+		"version":                buildInfo.Version,
+		"commit":                 buildInfo.Commit,
+		"version_label":          buildInfo.Label,
+		"build_time":             buildInfo.BuildTime,
 		"worker_routing_mode":    s.cfg.GetWorkerRoutingMode(),
 		"maintenance_mode":       s.cfg.IsMaintenanceMode(),
 		"max_concurrent_streams": s.cfg.GetMaxConcurrentStreams(),
@@ -407,9 +413,10 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminGetSettings(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"runtime":    s.cfg.SnapshotRuntime(),
-		"boot":       s.cfg.GetBootSummary(),
-		"env_export": s.cfg.RenderEnvExport(),
+		"version_label": version.Current().Label,
+		"runtime":       s.cfg.SnapshotRuntime(),
+		"boot":          s.cfg.GetBootSummary(),
+		"env_export":    s.cfg.RenderEnvExport(),
 	})
 }
 
@@ -506,12 +513,23 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 }
 
 func (s *Server) handleAdminProbeRemoteWorkers(w http.ResponseWriter, r *http.Request) {
+	buildInfo := version.Current()
 	if s.nodes == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"remote_workers": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":        buildInfo.Version,
+			"commit":         buildInfo.Commit,
+			"version_label":  buildInfo.Label,
+			"remote_workers": []any{},
+		})
 		return
 	}
 	res := s.nodes.ProbeAll(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"remote_workers": res})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":        buildInfo.Version,
+		"commit":         buildInfo.Commit,
+		"version_label":  buildInfo.Label,
+		"remote_workers": res,
+	})
 }
 
 func (s *Server) handleAdminPingKeepAlive(w http.ResponseWriter, r *http.Request) {

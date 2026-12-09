@@ -24,6 +24,7 @@ import (
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
 	tginternal "tg-dirl/internal/tg"
+	"tg-dirl/internal/version"
 	"tg-dirl/internal/web"
 )
 
@@ -256,13 +257,15 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
 		if s.cfg.IsWorkerMode() {
 			brand := html.EscapeString(s.cfg.GetBrandName())
+			buildInfo := version.Current()
+			verLabel := html.EscapeString(buildInfo.Label)
 			stateTxt := "Edge Worker Starting..."
 			if ready {
 				stateTxt = "Edge Stream Worker &bull; Online"
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Edge Worker</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#040406;color:#f8fafc;font-family:system-ui,sans-serif;padding:20px}.card{max-width:440px;width:100%%;background:rgba(15,16,22,.82);border:1px solid rgba(212,175,55,.28);border-radius:18px;padding:28px;text-align:center}.badge{display:inline-block;margin-top:12px;padding:6px 12px;border-radius:999px;background:rgba(212,175,55,.15);color:#f6df8a;font-size:.82rem;font-weight:700}</style></head><body><div class="card"><h1 style="margin:0 0 8px">%s</h1><p style="color:#94a3b8;font-size:.92rem;margin:0">Distributed MTProto Range Streaming Node</p><div class="badge">%s</div></div></body></html>`, brand, brand, stateTxt)
+			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Edge Worker</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#040406;color:#f8fafc;font-family:system-ui,sans-serif;padding:20px}.card{max-width:440px;width:100%%;background:rgba(15,16,22,.82);border:1px solid rgba(212,175,55,.28);border-radius:18px;padding:28px;text-align:center}.badge{display:inline-block;margin-top:12px;padding:6px 12px;border-radius:999px;background:rgba(212,175,55,.15);color:#f6df8a;font-size:.82rem;font-weight:700}.ver{margin-top:12px;color:#94a3b8;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.78rem}</style></head><body><div class="card"><h1 style="margin:0 0 8px">%s</h1><p style="color:#94a3b8;font-size:.92rem;margin:0">Distributed MTProto Range Streaming Node</p><div class="badge">%s</div><div class="ver">Build %s</div></div></body></html>`, brand, brand, stateTxt, verLabel)
 			return
 		}
 
@@ -432,7 +435,9 @@ func formatIntWithCommas(n int64) string {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	buildInfo := version.Current()
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Aurora-Version", buildInfo.Label)
 	ready := s.isReady()
 	if !ready {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -455,6 +460,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"status":         map[bool]string{true: "ok", false: "starting"}[ready],
 		"ready":          ready,
 		"mode":           mode,
+		"version":        buildInfo.Version,
+		"commit":         buildInfo.Commit,
+		"version_label":  buildInfo.Label,
+		"build_time":     buildInfo.BuildTime,
 		"bot_workers":    botWorkers,
 		"active_streams": s.activeStreams.Load(),
 		"uptime_sec":     int64(time.Since(s.startedAt).Seconds()),

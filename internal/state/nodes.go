@@ -22,6 +22,10 @@ type RemoteNodeStatus struct {
 	Healthy       bool      `json:"healthy"`
 	Ready         bool      `json:"ready"`
 	Mode          string    `json:"mode"`
+	Version       string    `json:"version,omitempty"`
+	Commit        string    `json:"commit,omitempty"`
+	VersionLabel  string    `json:"version_label,omitempty"`
+	BuildTime     string    `json:"build_time,omitempty"`
 	BotWorkers    int       `json:"bot_workers"`
 	ActiveStreams int64     `json:"active_streams"`
 	LatencyMS     int64     `json:"latency_ms"`
@@ -173,11 +177,19 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 		Status        string `json:"status"`
 		Ready         *bool  `json:"ready"`
 		Mode          string `json:"mode"`
+		Version       string `json:"version"`
+		Commit        string `json:"commit"`
+		VersionLabel  string `json:"version_label"`
+		BuildTime     string `json:"build_time"`
 		BotWorkers    int    `json:"bot_workers"`
 		ActiveStreams int64  `json:"active_streams"`
 	}
 	if jErr := json.Unmarshal(body, &payload); jErr == nil {
 		st.Mode = payload.Mode
+		st.Version = strings.TrimSpace(payload.Version)
+		st.Commit = strings.TrimSpace(payload.Commit)
+		st.VersionLabel = strings.TrimSpace(payload.VersionLabel)
+		st.BuildTime = strings.TrimSpace(payload.BuildTime)
 		st.BotWorkers = payload.BotWorkers
 		st.ActiveStreams = payload.ActiveStreams
 		if payload.Ready != nil {

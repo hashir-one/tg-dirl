@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -329,3 +331,51 @@ func TestStreamFastProbeStaysLocalAndBulkRedirectSkipsMetaRPC(t *testing.T) {
 		t.Fatalf("expected 1 meta + 1 local stream call, got meta=%d stream=%d", cm.calls.Load(), fs.calls.Load())
 	}
 }
+
+func TestHealthAndWorkerHTMLIncludeVersion(t *testing.T) {
+	cfg := &config.Config{
+		Port:                 "0",
+		BotMode:              "worker",
+		BrandName:            "AuroraTest",
+		MaxConcurrentStreams: 10,
+		MaxStreamsPerIP:      5,
+	}
+	signer := tgcrypto.NewSigner([]byte("ver-key"))
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := ts.Client().Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /healthz, got %d", resp.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	ver, _ := payload["version"].(string)
+	lbl, _ := payload["version_label"].(string)
+	if strings.TrimSpace(ver) == "" || strings.TrimSpace(lbl) == "" {
+		t.Fatalf("expected non-empty version and version_label on /healthz, got %+v", payload)
+	}
+	if hdr := resp.Header.Get("X-Aurora-Version"); hdr == "" {
+		t.Fatalf("expected X-Aurora-Version response header")
+	}
+
+	htmlReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	htmlReq.Header.Set("Accept", "text/html")
+	htmlResp, err := ts.Client().Do(htmlReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer htmlResp.Body.Close()
+	rawHTML, _ := io.ReadAll(htmlResp.Body)
+	if !strings.Contains(string(rawHTML), "Build "+lbl) {
+		t.Fatalf("expected worker landing HTML to contain %q, got %s", "Build "+lbl, string(rawHTML))
+	}
+}
+
