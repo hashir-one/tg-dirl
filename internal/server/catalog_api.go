@@ -134,6 +134,7 @@ type catalogHomeDTO struct {
 	BrandName        string            `json:"brand_name"`
 	ClusterWorkers   int               `json:"cluster_workers"`
 	ClusterNodes     []string          `json:"cluster_nodes,omitempty"`
+	MirrorURLs       []string          `json:"mirror_urls,omitempty"`
 	Featured         *catalogTitleDTO  `json:"featured,omitempty"`
 	ContinueWatching []catalogTitleDTO `json:"continue_watching"`
 	MyList           []catalogTitleDTO `json:"my_list"`
@@ -418,10 +419,15 @@ func (s *Server) handleAppHome(w http.ResponseWriter, r *http.Request, auth appA
 	}
 
 	baseURL := s.requestBaseURL(r)
+	var mirrorURLs []string
+	if s.nodes != nil {
+		mirrorURLs = s.nodes.HealthyMirrorURLs()
+	}
 	resp := catalogHomeDTO{
 		BrandName:        s.cfg.GetBrandName(),
 		ClusterWorkers:   s.totalClusterBots(),
 		ClusterNodes:     s.healthyClusterHostLabels(),
+		MirrorURLs:       mirrorURLs,
 		ContinueWatching: s.toTitleDTOs(baseURL, auth.RawToken, data.ContinueWatching),
 		MyList:           s.toTitleDTOs(baseURL, auth.RawToken, data.MyList),
 		RecentlyAdded:    s.toTitleDTOs(baseURL, auth.RawToken, data.RecentlyAdded),

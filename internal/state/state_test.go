@@ -119,6 +119,36 @@ func TestNodePoolLeastLoadedAndLoopGuard(t *testing.T) {
 	if len(probed) != 1 || !probed[0].Healthy || !probed[0].Ready || probed[0].BotWorkers != 9 || probed[0].ActiveStreams != 2 || probed[0].Mode != "worker" {
 		t.Fatalf("unexpected probed worker status: %+v", probed)
 	}
+
+	// Verify PickWeightedTarget and HealthyMirrorURLs prefer fast high-capacity workers over slow ones.
+	np3 := NewNodePool(func() string { return "https://main.example" }, []string{
+		"https://slow.example",
+		"https://fast.example",
+	})
+	np3.mu.Lock()
+	np3.statuses["https://slow.example"] = RemoteNodeStatus{
+		URL: "https://slow.example", Healthy: true, Ready: true, BotWorkers: 4, ActiveStreams: 2, LatencyMS: 3200,
+	}
+	np3.statuses["https://fast.example"] = RemoteNodeStatus{
+		URL: "https://fast.example", Healthy: true, Ready: true, BotWorkers: 10, ActiveStreams: 0, LatencyMS: 180,
+	}
+	np3.mu.Unlock()
+
+	mirrors := np3.HealthyMirrorURLs()
+	if len(mirrors) != 2 || mirrors[0] != "https://fast.example" {
+		t.Fatalf("expected fast worker ordered first in HealthyMirrorURLs, got %+v", mirrors)
+	}
+	wCounts := map[string]int{}
+	for i := 0; i < 20; i++ {
+		tgt, picked := np3.PickWeightedTarget(false, 0)
+		if !picked {
+			tgt = "self"
+		}
+		wCounts[tgt]++
+	}
+	if wCounts["https://fast.example"] <= wCounts["https://slow.example"] {
+		t.Fatalf("expected fast worker to receive majority of weighted traffic, got %+v", wCounts)
+	}
 }
 
 func TestKeepAlivePingerSweep(t *testing.T) {

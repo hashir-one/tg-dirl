@@ -569,11 +569,17 @@ private fun HeroBanner(
                         contentColor = TextPrimary,
                     ),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier.weight(1f).height(46.dp),
                 ) {
                     Icon(Icons.Rounded.Info, null, tint = GoldBright, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Versions & Info", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Versions",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 OutlinedButton(
                     onClick = onToggleWatchlist,

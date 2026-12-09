@@ -280,6 +280,93 @@ func (np *NodePool) PickSplitTarget(includeSelf bool) (string, bool) {
 	return eligible[idx].URL, true
 }
 
+// HealthyMirrorURLs returns healthy remote worker base URLs ordered best-first by
+// active stream load, probe latency, and bot worker capacity.
+func (np *NodePool) HealthyMirrorURLs() []string {
+	if np == nil {
+		return nil
+	}
+	eligible := np.eligibleSorted()
+	if len(eligible) == 0 {
+		return nil
+	}
+	out := make([]string, len(eligible))
+	for i := range eligible {
+		out[i] = eligible[i].URL
+	}
+	return out
+}
+
+// PickWeightedTarget selects a target URL proportionally weighted by worker bot
+// capacity, active stream load, and observed probe latency while avoiding slow nodes.
+func (np *NodePool) PickWeightedTarget(includeSelf bool, selfActive int64) (string, bool) {
+	if np == nil {
+		return "", false
+	}
+	eligible := np.eligibleSorted()
+	if len(eligible) == 0 {
+		return "", false
+	}
+
+	type weightedSlot struct {
+		url     string
+		tickets int
+	}
+	slots := make([]weightedSlot, 0, len(eligible)+1)
+	totalTickets := 0
+	for _, st := range eligible {
+		t := nodeWeightTickets(st)
+		slots = append(slots, weightedSlot{url: st.URL, tickets: t})
+		totalTickets += t
+	}
+	if includeSelf {
+		selfTickets := 2
+		if selfActive > 0 {
+			selfTickets = 1
+		}
+		slots = append(slots, weightedSlot{url: "", tickets: selfTickets})
+		totalTickets += selfTickets
+	}
+	if totalTickets <= 0 {
+		return "", false
+	}
+	pick := int(np.rrCursor.Add(1) % uint64(totalTickets))
+	for _, s := range slots {
+		if pick < s.tickets {
+			if s.url == "" {
+				return "", false
+			}
+			return s.url, true
+		}
+		pick -= s.tickets
+	}
+	return eligible[0].URL, true
+}
+
+func nodeWeightTickets(st RemoteNodeStatus) int {
+	bots := st.BotWorkers
+	if bots < 1 {
+		bots = 1
+	}
+	score := float64(bots) / (1.0 + float64(st.ActiveStreams))
+	switch {
+	case st.LatencyMS > 2500:
+		score *= 0.1
+	case st.LatencyMS > 1200:
+		score *= 0.35
+	case st.LatencyMS > 500:
+		score *= 0.75
+	}
+	tickets := int(score + 0.5)
+	if tickets < 1 {
+		return 1
+	}
+	if tickets > 12 {
+		return 12
+	}
+	return tickets
+}
+
 func (np *NodePool) eligibleSorted() []RemoteNodeStatus {
 	np.mu.RLock()
 	out := make([]RemoteNodeStatus, 0, len(np.order))
@@ -293,9 +380,24 @@ func (np *NodePool) eligibleSorted() []RemoteNodeStatus {
 	np.mu.RUnlock()
 
 	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j].ActiveStreams < out[j-1].ActiveStreams; j-- {
+		for j := i; j > 0 && betterNode(out[j], out[j-1]); j-- {
 			out[j], out[j-1] = out[j-1], out[j]
 		}
 	}
 	return out
+}
+
+func betterNode(a, b RemoteNodeStatus) bool {
+	if a.ActiveStreams != b.ActiveStreams {
+		return a.ActiveStreams < b.ActiveStreams
+	}
+	aLat := a.LatencyMS
+	bLat := b.LatencyMS
+	if aLat > 0 && bLat > 0 && aLat != bLat {
+		return aLat < bLat
+	}
+	if a.BotWorkers != b.BotWorkers {
+		return a.BotWorkers > b.BotWorkers
+	}
+	return false
 }

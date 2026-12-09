@@ -18,11 +18,16 @@ class AppContainer(context: Context) {
     private val _unauthorizedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val unauthorizedEvents: SharedFlow<Unit> = _unauthorizedEvents
 
+    private var mirrorsListener: ((List<String>) -> Unit)? = null
+
     val authStorage = AuthStorage(appContext)
     val userPreferences = UserPreferences(appContext)
-    val apiClient = AuroraApiClient(authStorage, userPreferences) {
-        _unauthorizedEvents.tryEmit(Unit)
-    }
+    val apiClient = AuroraApiClient(
+        authStorage = authStorage,
+        userPreferences = userPreferences,
+        onUnauthorized = { _unauthorizedEvents.tryEmit(Unit) },
+        onMirrorsDiscovered = { mirrors -> mirrorsListener?.invoke(mirrors) },
+    )
 
     val downloadManager = OfflineDownloadManager(
         context = appContext,
@@ -30,7 +35,9 @@ class AppContainer(context: Context) {
         userPreferences = userPreferences,
     )
 
-    val mediaDataSourceFactory = ClusterRangeDataSource.Factory(apiClient.streamClient)
+    val mediaDataSourceFactory = ClusterRangeDataSource.Factory(apiClient.streamClient).also { factory ->
+        mirrorsListener = { mirrors -> factory.setMirrorOrigins(mirrors) }
+    }
 
     val imageLoader: ImageLoader = ImageLoader.Builder(appContext)
         .okHttpClient(apiClient.apiClient)

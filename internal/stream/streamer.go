@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	writeBufferSize       = 256 * 1024
-	maxChunkRetries       = 8
-	maxFloodSleepsChunk   = 15
-	maxInlineFloodSec     = 30 * time.Second
-	minFailoverFloodWait  = 4 * time.Second
+	writeBufferSize      = 256 * 1024
+	maxChunkRetries      = 8
+	maxFloodSleepsChunk  = 15
+	maxInlineFloodSec    = 30 * time.Second
+	minFailoverFloodWait = 1 * time.Second
 )
 
 type workerFloodPacer interface {
@@ -615,6 +615,11 @@ func (s *Streamer) fetchSubChunkWithRetry(
 			s.pool.Put(buf)
 			return nil, nil, err
 		}
+		if attempt >= 1 {
+			if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.ChannelID, curMeta.MsgID, workerID, 15*time.Second); ok && nextID != "" {
+				mh.set(nextMeta)
+			}
+		}
 	}
 	s.pool.Put(buf)
 	return nil, nil, fmt.Errorf("sub-chunk fetch failed at offset %d", offset)
@@ -747,7 +752,14 @@ func (s *Streamer) fetchChunkWithRetry(
 			return nil, 0, err
 		}
 
-		backoff := time.Duration(attempt+1) * 200 * time.Millisecond
+		if attempt >= 1 {
+			if nextID, nextMeta, ok := wh.failoverWithMeta(ctx, s.fetcher, curMeta.ChannelID, curMeta.MsgID, workerID, 15*time.Second); ok && nextID != "" {
+				mh.set(nextMeta)
+				continue
+			}
+		}
+
+		backoff := time.Duration(attempt+1) * 150 * time.Millisecond
 		timer := time.NewTimer(backoff)
 		select {
 		case <-timer.C:

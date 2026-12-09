@@ -514,6 +514,12 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			return
 		}
 
+		if s.nodes != nil {
+			if mirrors := s.nodes.HealthyMirrorURLs(); len(mirrors) > 0 {
+				w.Header().Set("X-Aurora-Mirrors", strings.Join(mirrors, ","))
+			}
+		}
+
 		// Fast pre-redirect check: avoid burning primary bot Telegram RPC quota before 307 offload,
 		// while keeping small inline container/seek probes (<= 512 KiB) local for ~0.3s startup.
 		if s.shouldPreRedirect(r, disposition) {
@@ -724,7 +730,7 @@ func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Reques
 		if includeSelf && strings.TrimSpace(r.Header.Get("Range")) == "" {
 			return false
 		}
-		target, ok = s.nodes.PickSplitTarget(includeSelf)
+		target, ok = s.nodes.PickWeightedTarget(includeSelf, s.activeStreams.Load())
 	default:
 		return false
 	}

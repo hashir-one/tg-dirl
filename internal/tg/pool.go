@@ -654,7 +654,7 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 		NoUpdates:         workerOnly,
 		Resolver:          dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
 		FilePoolSize:      int64(p.cfg.TGFilePoolSize),
-		FileDCRegularOnly: true,
+		FileDCRegularOnly: false,
 		MigrationTimeout:  45 * time.Second,
 		Middlewares:       []telegram.Middleware{waiter},
 	}
@@ -744,7 +744,7 @@ func (p *Pool) startBotWorker(ctx context.Context, id, token string) (*Worker, e
 		NoUpdates:         true,
 		Resolver:          dcs.Plain(dcs.PlainOptions{Network: "tcp4"}),
 		FilePoolSize:      int64(p.cfg.TGFilePoolSize),
-		FileDCRegularOnly: true,
+		FileDCRegularOnly: false,
 		MigrationTimeout:  45 * time.Second,
 		Middlewares:       []telegram.Middleware{waiter},
 	}

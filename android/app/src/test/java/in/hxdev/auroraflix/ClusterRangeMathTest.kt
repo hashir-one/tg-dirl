@@ -6,6 +6,7 @@ import `in`.hxdev.auroraflix.data.local.THEME_CYAN
 import `in`.hxdev.auroraflix.data.local.THEME_GOLD
 import `in`.hxdev.auroraflix.player.ByteBoundedChunkCache
 import `in`.hxdev.auroraflix.player.ClusterRangeMath
+import `in`.hxdev.auroraflix.player.MirrorHostSelector
 import `in`.hxdev.auroraflix.player.MultiTapSeekCalculator
 import `in`.hxdev.auroraflix.ui.theme.paletteForTheme
 import `in`.hxdev.auroraflix.util.buildAudioTrackDisplayLabel
@@ -155,5 +156,46 @@ class ClusterRangeMathTest {
         // Clamping guards 0..durationMs bounds
         assertEquals(0L, MultiTapSeekCalculator.clampTargetPosition(5_000L, -20_000L, 120_000L))
         assertEquals(120_000L, MultiTapSeekCalculator.clampTargetPosition(100_000L, 30_000L, 120_000L))
+    }
+
+    @Test
+    fun mirrorHostSelectorBalancesAndPenalizesStalledHosts() {
+        val mirrors = ClusterRangeMath.parseMirrorHeader("https://wa.hxdev.in/, https://files.hxdev.in/ , https://wa.hxdev.in")
+        assertEquals(listOf("https://wa.hxdev.in", "https://files.hxdev.in"), mirrors)
+
+        assertEquals(
+            "https://wa.hxdev.in/stream/tok/movie.mkv",
+            ClusterRangeMath.rewriteUrlOrigin(
+                "https://oracle.hxdev.in/stream/tok/movie.mkv?local=1",
+                "https://wa.hxdev.in",
+                forceLocalOriginParam = false,
+            ),
+        )
+        assertEquals(
+            "https://oracle.hxdev.in/stream/tok/movie.mkv?local=1",
+            ClusterRangeMath.rewriteUrlOrigin(
+                "https://wa.hxdev.in/stream/tok/movie.mkv",
+                "https://oracle.hxdev.in",
+                forceLocalOriginParam = true,
+            ),
+        )
+
+        val selector = MirrorHostSelector()
+        selector.setMirrors(mirrors)
+        val now = 1_000_000L
+
+        // Inflight spreading: first pick goes to a mirror; second concurrent pick spreads to another idle mirror.
+        val first = selector.acquireBestOrigin("https://oracle.hxdev.in", now)
+        val second = selector.acquireBestOrigin("https://oracle.hxdev.in", now)
+        assertTrue(first != null && second != null && first != second)
+        selector.releaseInflight(first)
+        selector.releaseInflight(second)
+
+        // Penalize files.hxdev.in as stalled; next pick must select wa.hxdev.in.
+        selector.recordDegraded("https://files.hxdev.in", 45_000L, now)
+        selector.recordSuccess("https://wa.hxdev.in", 2_097_152L, 650L, now)
+        val afterPenalty = selector.acquireBestOrigin("https://oracle.hxdev.in", now + 100L)
+        assertEquals("https://wa.hxdev.in", afterPenalty)
+        selector.releaseInflight(afterPenalty)
     }
 }
