@@ -114,6 +114,8 @@ data class CatalogHomeDto(
     @SerialName("cluster_workers") val clusterWorkers: Int = 1,
     @SerialName("cluster_nodes") val clusterNodes: List<String> = emptyList(),
     @SerialName("mirror_urls") val mirrorUrls: List<String> = emptyList(),
+    @SerialName("stream_tier1_urls") val streamTier1Urls: List<String> = emptyList(),
+    @SerialName("stream_overflow_urls") val streamOverflowUrls: List<String> = emptyList(),
     val featured: CatalogTitleDto? = null,
     @SerialName("continue_watching") val continueWatching: List<CatalogTitleDto> = emptyList(),
     @SerialName("my_list") val myList: List<CatalogTitleDto> = emptyList(),

@@ -29,6 +29,7 @@ type Config struct {
 	LogChannel      string
 	Port            string
 	BotMode         string // "full" (default) or "worker"
+	StreamAppOnly   bool   // Dedicated app-stream worker: rejects /dl/, metalink, and non-AuroraPlay UA
 	NodeID          string
 	DatabaseURL     string
 	SessionDir      string
@@ -84,6 +85,8 @@ type Config struct {
 	EnableBatchLinks           bool
 	MaintenanceMode            bool
 	WorkerNodes                []string
+	StreamWorkerNodes          []string
+	StreamOverflowPct          int
 	WorkerRoutingMode          string // "mirror" (default), "redirect", "split", or "off"
 	WorkerIncludeSelf          bool
 	KeepAliveEnabled           bool
@@ -147,6 +150,7 @@ func Load(envFile string) (*Config, error) {
 		LogDropAuthor:              getEnvBool("LOG_DROP_AUTHOR", false),
 		Port:                       strings.TrimSpace(getEnvDefault("PORT", "8080")),
 		BotMode:                    strings.ToLower(getEnvDefault("BOT_MODE", "full")),
+		StreamAppOnly:              getEnvBool("STREAM_APP_ONLY", false),
 		NodeID:                     strings.TrimSpace(os.Getenv("NODE_ID")),
 		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		SessionDir:                 strings.TrimSpace(os.Getenv("SESSION_DIR")),
@@ -178,6 +182,8 @@ func Load(envFile string) (*Config, error) {
 		EnableBatchLinks:           getEnvBool("ENABLE_BATCH_LINKS", true),
 		MaintenanceMode:            getEnvBool("MAINTENANCE_MODE", false),
 		WorkerNodes:                NormalizeWorkerNodes(splitList(os.Getenv("WORKER_NODES"))),
+		StreamWorkerNodes:          NormalizeWorkerNodes(splitList(os.Getenv("STREAM_WORKER_NODES"))),
+		StreamOverflowPct:          clampInt(getEnvInt("STREAM_OVERFLOW_PCT", 85), 10, 100),
 		WorkerRoutingMode:          strings.ToLower(getEnvDefault("WORKER_ROUTING_MODE", "mirror")),
 		WorkerIncludeSelf:          getEnvBool("WORKER_INCLUDE_SELF", false),
 		KeepAliveIntervalSec:       getEnvInt("KEEPALIVE_INTERVAL_SEC", 240),
@@ -401,6 +407,16 @@ func getEnvInt64(key string, def int64) int64 {
 	v, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
 		return def
+	}
+	return v
+}
+
+func clampInt(v, minV, maxV int) int {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
 	}
 	return v
 }

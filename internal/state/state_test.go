@@ -312,3 +312,61 @@ func TestNodePoolParsesWorkerVersionMetadata(t *testing.T) {
 	}
 }
 
+func TestTieredNodePoolPriorityIsolationAndOverflow(t *testing.T) {
+	node3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","node_role":"stream_app","bot_workers":10,"active_streams":12,"max_concurrent_streams":48}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer node3.Close()
+
+	node1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_workers":9,"active_streams":1}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer node1.Close()
+
+	np := NewTieredNodePool(func() string { return "https://oracle.example" }, []string{node3.URL}, []string{node1.URL})
+	np.ProbeAll(context.Background())
+
+	// Download mirrors strictly exclude Tier-1 node3.
+	dlMirrors := np.HealthyDownloadMirrors()
+	if len(dlMirrors) != 1 || dlMirrors[0] != node1.URL {
+		t.Fatalf("expected download mirrors to exclude Tier-1 node3, got %v", dlMirrors)
+	}
+	if dlTarget, ok := np.PickDownloadTarget("split", false, 0); !ok || dlTarget != node1.URL {
+		t.Fatalf("expected /dl/ target node1, got %q ok=%v", dlTarget, ok)
+	}
+
+	// App stream stays pinned to Tier-1 node3 while below 85% (12 < 40).
+	t1, t2 := np.AppStreamMirrorTiers(85)
+	if len(t1) != 1 || t1[0] != node3.URL || len(t2) != 1 || t2[0] != node1.URL {
+		t.Fatalf("unexpected AppStreamMirrorTiers below cap: t1=%v t2=%v", t1, t2)
+	}
+	if appTarget, ok := np.PickAppStreamTarget("split", false, 0, 85); !ok || appTarget != node3.URL {
+		t.Fatalf("expected app target node3 below cap, got %q ok=%v", appTarget, ok)
+	}
+
+	// Saturate node3 to 41/48 (>= 85% soft cap of 40) -> Tier-1 drops and traffic overflows seamlessly to Tier-2 node1.
+	np.mu.Lock()
+	st3 := np.statuses[node3.URL]
+	st3.ActiveStreams = 41
+	np.statuses[node3.URL] = st3
+	np.mu.Unlock()
+
+	t1Full, t2Full := np.AppStreamMirrorTiers(85)
+	if len(t1Full) != 0 || len(t2Full) != 1 || t2Full[0] != node1.URL {
+		t.Fatalf("expected saturated node3 excluded from t1 and overflow to node1, got t1=%v t2=%v", t1Full, t2Full)
+	}
+	if overflowTarget, ok := np.PickAppStreamTarget("split", false, 0, 85); !ok || overflowTarget != node1.URL {
+		t.Fatalf("expected overflow target node1 when node3 at 41/48, got %q ok=%v", overflowTarget, ok)
+	}
+}
+

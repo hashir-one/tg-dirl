@@ -513,9 +513,19 @@
             <div class="card-title"><span>Remote Worker Nodes (Distributed Offloading)</span></div>
             <div class="form-grid">
               <div class="field">
-                <label for="sWorkerNodes">Remote Worker URLs (comma/newline separated)</label>
+                <label for="sStreamWorkerNodes">Tier-1 App Stream Nodes (AuroraPlay Only, STREAM_WORKER_NODES)</label>
+                <textarea id="sStreamWorkerNodes" class="input mono" rows="2" placeholder="https://node3.hxdev.in"></textarea>
+                <div class="hint">Receives AuroraPlay Android app playback first until full, never /dl/ downloads or Web /watch.</div>
+              </div>
+              <div class="field">
+                <label for="sStreamOverflowPct">Tier-1 Soft Overflow Threshold (%)</label>
+                <input id="sStreamOverflowPct" class="input" type="number" min="10" max="100" required>
+                <div class="hint">Overflow app streams to Tier-2 nodes once a Tier-1 node reaches this % of its max_concurrent_streams (default 85%).</div>
+              </div>
+              <div class="field">
+                <label for="sWorkerNodes">Tier-2 Download &amp; Overflow Worker URLs (WORKER_NODES)</label>
                 <textarea id="sWorkerNodes" class="input mono" rows="2" placeholder="https://worker1.koyeb.app, https://worker2.koyeb.app"></textarea>
-                <div class="hint">Workers must share the same SECRET_KEY and LOG_CHANNEL with BOT_MODE=worker.</div>
+                <div class="hint">Handles /dl/, Web /watch, and Tier-1 overflow. Workers must share SECRET_KEY and LOG_CHANNEL with BOT_MODE=worker.</div>
               </div>
               <div class="field">
                 <label for="sWorkerRouting">Worker Routing Mode</label>
@@ -699,7 +709,7 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Node URL</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots</th><th>Active Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
+                <tr><th>Node URL</th><th>Tier</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots</th><th>Active / Max Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
               </thead>
               <tbody id="remoteWorkersTable"></tbody>
             </table>
@@ -1092,8 +1102,8 @@
         rBody.innerHTML = '';
         if (!nodes.length) {
           const tr = document.createElement('tr');
-          const td = el('td', 'No remote worker nodes configured. Add WORKER_NODES under Settings.');
-          td.colSpan = 9;
+          const td = el('td', 'No remote worker nodes configured. Add STREAM_WORKER_NODES or WORKER_NODES under Settings.');
+          td.colSpan = 10;
           td.style.color = 'var(--muted)';
           tr.appendChild(td);
           rBody.appendChild(tr);
@@ -1102,10 +1112,14 @@
         nodes.forEach((n) => {
           const tr = document.createElement('tr');
           tr.appendChild(el('td', n.url, 'mono'));
+          const tierTd = document.createElement('td');
+          const isTier1 = n.tier === 'stream_app' || n.node_role === 'stream_app';
+          tierTd.appendChild(el('span', isTier1 ? 'Tier-1 App Stream' : 'Tier-2 DL + Overflow', 'badge ' + (isTier1 ? 'badge-info' : '')));
+          tr.appendChild(tierTd);
           const stTd = document.createElement('td');
           stTd.appendChild(el('span', n.healthy ? 'Online' : (n.error || 'Offline'), 'badge ' + (n.healthy ? 'badge-ok' : 'badge-err')));
           tr.appendChild(stTd);
-          tr.appendChild(el('td', n.mode || '-'));
+          tr.appendChild(el('td', n.node_role || n.mode || '-'));
           const verTd = document.createElement('td');
           const vs = workerVersionStatus(n, ref);
           if (vs.label) {
@@ -1126,7 +1140,8 @@
           }
           tr.appendChild(verTd);
           tr.appendChild(el('td', n.bot_workers ? `${n.bot_workers}` : '-', 'mono'));
-          tr.appendChild(el('td', n.active_streams || 0));
+          const streamVal = n.max_concurrent_streams > 0 ? `${n.active_streams || 0} / ${n.max_concurrent_streams}` : `${n.active_streams || 0}`;
+          tr.appendChild(el('td', streamVal, 'mono'));
           tr.appendChild(el('td', n.latency_ms ? `${n.latency_ms} ms` : '-', 'mono'));
           tr.appendChild(el('td', n.last_checked ? new Date(n.last_checked).toLocaleTimeString() : '-'));
           const admTd = document.createElement('td');
@@ -1204,6 +1219,8 @@
           document.getElementById('sBatch').checked = !!rt.enable_batch_links;
           document.getElementById('sDropAuthor').checked = !!rt.log_drop_author;
           document.getElementById('sMaint').checked = !!rt.maintenance_mode;
+          document.getElementById('sStreamWorkerNodes').value = (rt.stream_worker_nodes || []).join('\n');
+          document.getElementById('sStreamOverflowPct').value = rt.stream_overflow_pct || 85;
           document.getElementById('sWorkerNodes').value = (rt.worker_nodes || []).join('\n');
           document.getElementById('sWorkerRouting').value = rt.worker_routing_mode || 'mirror';
           document.getElementById('sWorkerSelf').checked = !!rt.worker_include_self;
@@ -1252,7 +1269,7 @@
             ['Extra Bot Tokens (MULTI_TOKENS)', `${b.multi_token_count} extra bot(s) (${1 + b.multi_token_count} total)`],
             ['TG_FILE_POOL_SIZE', b.tg_file_pool_size],
             ['HTTP Listen Port', b.port],
-            ['Bot Mode / Node Key', `${b.bot_mode || 'full'} (${b.node_key || '-'})`],
+            ['Bot Mode / Node Key', `${b.bot_mode || 'full'} (${b.node_key || '-'})${b.stream_app_only ? ' • STREAM_APP_ONLY' : ''}`],
             ['Binary Build Version', d.version_label || primaryBuild.version_label || '-'],
             ['Database Backend', b.database_mode || 'Local JSON'],
             ['SESSION_DIR', b.session_dir || '(in-memory / ephemeral)'],
@@ -1290,6 +1307,8 @@
           enable_batch_links: document.getElementById('sBatch').checked,
           log_drop_author: document.getElementById('sDropAuthor').checked,
           maintenance_mode: document.getElementById('sMaint').checked,
+          stream_worker_nodes: document.getElementById('sStreamWorkerNodes').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
+          stream_overflow_pct: Number(document.getElementById('sStreamOverflowPct').value) || 85,
           worker_nodes: document.getElementById('sWorkerNodes').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
           worker_routing_mode: document.getElementById('sWorkerRouting').value,
           worker_include_self: document.getElementById('sWorkerSelf').checked,

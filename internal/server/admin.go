@@ -486,7 +486,7 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
 	}
 	if s.nodes != nil {
-		s.nodes.SetNodes(updated.WorkerNodes)
+		s.nodes.SetTieredNodes(updated.StreamWorkerNodes, updated.WorkerNodes)
 		if immediate {
 			go func() {
 				pCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -552,7 +552,7 @@ func (s *Server) handleAdminRemoteWorkerSSO(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	allowed := false
-	for _, configured := range s.cfg.GetWorkerNodes() {
+	for _, configured := range append(s.cfg.GetWorkerNodes(), s.cfg.GetStreamWorkerNodes()...) {
 		if strings.EqualFold(configured, target) {
 			allowed = true
 			break

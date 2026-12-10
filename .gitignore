@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+!deploy/node3/.env.node3.example
 /data/
 sessions/
 /dist/

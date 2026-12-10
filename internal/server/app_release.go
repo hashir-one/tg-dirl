@@ -129,7 +129,7 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 			writeNoStoreError(w, "Failed resolving APK package from storage.", http.StatusBadGateway)
 			return
 		}
-		if s.maybeRedirectWorker(w, r, meta, false) {
+		if s.maybeRedirectWorker(w, r, meta, false, false) {
 			return
 		}
 

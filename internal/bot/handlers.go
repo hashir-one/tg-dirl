@@ -441,27 +441,46 @@ func (h *Handler) buildStatsStyled(ctx context.Context) []styling.StyledTextOpti
 	if h.nodes != nil {
 		remotes := h.nodes.Statuses()
 		if len(remotes) > 0 {
-			opts = append(opts,
-				styling.Plain("\n\n"),
-				styling.Bold(fmt.Sprintf("🛰 Remote Worker Nodes (%s)", ci.RoutingMode)),
-			)
-			for _, rn := range remotes {
-				shortURL := strings.TrimPrefix(strings.TrimPrefix(rn.URL, "https://"), "http://")
-				if rn.Healthy {
-					opts = append(opts,
-						styling.Plain("\n• 🟢 "),
-						styling.Code(shortURL),
-						styling.Plain(fmt.Sprintf(" — %dms • %d %s • %d active",
-							rn.LatencyMS, rn.BotWorkers, pluralWord(rn.BotWorkers, "bot", "bots"), rn.ActiveStreams)),
-					)
-				} else {
-					opts = append(opts,
-						styling.Plain("\n• 🔴 "),
-						styling.Code(shortURL),
-						styling.Plain(fmt.Sprintf(" — offline (%s)", rn.Error)),
-					)
+			appendRemoteGroup := func(title string, nodes []state.RemoteNodeStatus) {
+				if len(nodes) == 0 {
+					return
+				}
+				opts = append(opts,
+					styling.Plain("\n\n"),
+					styling.Bold(title),
+				)
+				for _, rn := range nodes {
+					shortURL := strings.TrimPrefix(strings.TrimPrefix(rn.URL, "https://"), "http://")
+					if rn.Healthy {
+						streamTxt := fmt.Sprintf("%d active", rn.ActiveStreams)
+						if rn.MaxConcurrentStreams > 0 {
+							streamTxt = fmt.Sprintf("%d/%d active", rn.ActiveStreams, rn.MaxConcurrentStreams)
+						}
+						opts = append(opts,
+							styling.Plain("\n• 🟢 "),
+							styling.Code(shortURL),
+							styling.Plain(fmt.Sprintf(" — %dms • %d %s • %s",
+								rn.LatencyMS, rn.BotWorkers, pluralWord(rn.BotWorkers, "bot", "bots"), streamTxt)),
+						)
+					} else {
+						opts = append(opts,
+							styling.Plain("\n• 🔴 "),
+							styling.Code(shortURL),
+							styling.Plain(fmt.Sprintf(" — offline (%s)", rn.Error)),
+						)
+					}
 				}
 			}
+			var tier1, tier2 []state.RemoteNodeStatus
+			for _, rn := range remotes {
+				if rn.Tier == state.NodeTierStreamApp {
+					tier1 = append(tier1, rn)
+				} else {
+					tier2 = append(tier2, rn)
+				}
+			}
+			appendRemoteGroup(fmt.Sprintf("🎬 Tier-1 App Stream Nodes (overflow @ %d%%)", h.cfg.GetStreamOverflowPct()), tier1)
+			appendRemoteGroup(fmt.Sprintf("🛰 Tier-2 Download & Overflow Nodes (%s)", ci.RoutingMode), tier2)
 		}
 	}
 	return opts

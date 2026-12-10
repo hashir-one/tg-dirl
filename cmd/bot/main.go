@@ -173,7 +173,7 @@ func runServer(envPath string) error {
 	if pgStore != nil {
 		st.AttachDatabase(ctx, pgStore)
 	}
-	nodePool := state.NewNodePool(cfg.GetBaseURL, cfg.GetWorkerNodes())
+	nodePool := state.NewTieredNodePool(cfg.GetBaseURL, cfg.GetStreamWorkerNodes(), cfg.GetWorkerNodes())
 	kaEnabled, kaInterval, _, _ := cfg.GetKeepAliveConfig()
 	keepAlive := state.NewKeepAlivePinger(kaEnabled, kaInterval, cfg.GetKeepAliveTargets(), log)
 	signer := tgcrypto.NewSigner(cfg.SecretKey)

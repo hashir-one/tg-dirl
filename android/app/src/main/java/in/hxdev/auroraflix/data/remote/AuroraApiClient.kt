@@ -48,7 +48,7 @@ class AuroraApiClient(
     private val authStorage: AuthStorage,
     private val userPreferences: UserPreferences,
     private val onUnauthorized: () -> Unit,
-    private val onMirrorsDiscovered: ((List<String>) -> Unit)? = null,
+    private val onMirrorsDiscovered: ((tier1: List<String>, overflow: List<String>) -> Unit)? = null,
 ) {
     val json: Json = Json {
         ignoreUnknownKeys = true
@@ -172,7 +172,7 @@ class AuroraApiClient(
 
     suspend fun getHome(): Result<CatalogHomeDto> =
         authedCall<CatalogHomeDto>("GET", "/api/app/home").onSuccess { home ->
-            val mirrors = if (home.mirrorUrls.isNotEmpty()) {
+            val fallbackMirrors = if (home.mirrorUrls.isNotEmpty()) {
                 home.mirrorUrls
             } else {
                 home.clusterNodes.mapNotNull { host ->
@@ -184,8 +184,14 @@ class AuroraApiClient(
                     }
                 }
             }
-            if (mirrors.isNotEmpty()) {
-                onMirrorsDiscovered?.invoke(mirrors)
+            val tier1 = home.streamTier1Urls
+            val overflow = when {
+                home.streamOverflowUrls.isNotEmpty() -> home.streamOverflowUrls
+                tier1.isNotEmpty() -> fallbackMirrors.filterNot { it in tier1 }
+                else -> fallbackMirrors
+            }
+            if (tier1.isNotEmpty() || overflow.isNotEmpty()) {
+                onMirrorsDiscovered?.invoke(tier1, overflow)
             }
         }
 

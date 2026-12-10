@@ -14,57 +14,98 @@ import (
 const (
 	workerProbeTimeout  = 4 * time.Second
 	workerProbeInterval = 20 * time.Second
+
+	NodeTierWorker    = "worker"
+	NodeTierStreamApp = "stream_app"
 )
 
 // RemoteNodeStatus represents the latest health probe snapshot of a remote worker URL.
 type RemoteNodeStatus struct {
-	URL           string    `json:"url"`
-	Healthy       bool      `json:"healthy"`
-	Ready         bool      `json:"ready"`
-	Mode          string    `json:"mode"`
-	Version       string    `json:"version,omitempty"`
-	Commit        string    `json:"commit,omitempty"`
-	VersionLabel  string    `json:"version_label,omitempty"`
-	BuildTime     string    `json:"build_time,omitempty"`
-	BotWorkers    int       `json:"bot_workers"`
-	ActiveStreams int64     `json:"active_streams"`
-	LatencyMS     int64     `json:"latency_ms"`
-	LastChecked   time.Time `json:"last_checked,omitempty"`
-	Error         string    `json:"error,omitempty"`
+	URL                  string    `json:"url"`
+	Tier                 string    `json:"tier,omitempty"`
+	NodeRole             string    `json:"node_role,omitempty"`
+	Healthy              bool      `json:"healthy"`
+	Ready                bool      `json:"ready"`
+	Mode                 string    `json:"mode"`
+	Version              string    `json:"version,omitempty"`
+	Commit               string    `json:"commit,omitempty"`
+	VersionLabel         string    `json:"version_label,omitempty"`
+	BuildTime            string    `json:"build_time,omitempty"`
+	BotWorkers           int       `json:"bot_workers"`
+	ActiveStreams        int64     `json:"active_streams"`
+	MaxConcurrentStreams int       `json:"max_concurrent_streams,omitempty"`
+	LatencyMS            int64     `json:"latency_ms"`
+	LastChecked          time.Time `json:"last_checked,omitempty"`
+	Error                string    `json:"error,omitempty"`
 }
 
-// NodePool tracks optional remote tg-dirl HTTP worker URLs for mirror/redirect offloading.
+// NodePool tracks optional remote tg-dirl HTTP worker URLs for tiered mirror/redirect offloading.
 type NodePool struct {
 	selfBaseURLFn func() string
 	client        *http.Client
 
-	mu       sync.RWMutex
-	order    []string
-	statuses map[string]RemoteNodeStatus
-	rrCursor atomic.Uint64
+	mu          sync.RWMutex
+	streamOrder []string // Tier-1 AuroraPlay app stream nodes
+	order       []string // Tier-2 download + overflow nodes
+	statuses    map[string]RemoteNodeStatus
+	rrCursor    atomic.Uint64
 }
 
-// NewNodePool initializes a NodePool using selfBaseURLFn to prevent redirect loops.
+// NewNodePool initializes a NodePool for Tier-2 worker URLs.
 func NewNodePool(selfBaseURLFn func() string, initialURLs []string) *NodePool {
+	return NewTieredNodePool(selfBaseURLFn, nil, initialURLs)
+}
+
+// NewTieredNodePool initializes a NodePool separating Tier-1 app stream nodes from Tier-2 download/overflow nodes.
+func NewTieredNodePool(selfBaseURLFn func() string, streamURLs, workerURLs []string) *NodePool {
 	np := &NodePool{
 		selfBaseURLFn: selfBaseURLFn,
 		client:        &http.Client{Timeout: workerProbeTimeout},
 		statuses:      make(map[string]RemoteNodeStatus),
 	}
-	np.SetNodes(initialURLs)
+	np.SetTieredNodes(streamURLs, workerURLs)
 	return np
 }
 
-// SetNodes replaces the tracked remote worker URL list and clears removed entries.
+// SetNodes replaces Tier-2 worker URLs and clears any separate Tier-1 list.
 func (np *NodePool) SetNodes(rawURLs []string) {
+	np.SetTieredNodes(nil, rawURLs)
+}
+
+// SetTieredNodes replaces both Tier-1 app stream URLs and Tier-2 worker URLs cleanly.
+func (np *NodePool) SetTieredNodes(streamURLs, workerURLs []string) {
 	self := ""
 	if np.selfBaseURLFn != nil {
 		self = strings.TrimRight(strings.TrimSpace(np.selfBaseURLFn()), "/")
 	}
 
-	seen := make(map[string]struct{}, len(rawURLs))
-	nextOrder := make([]string, 0, len(rawURLs))
-	for _, u := range rawURLs {
+	seen := make(map[string]struct{}, len(streamURLs)+len(workerURLs))
+	nextStream := normalizeUniqueNodeURLs(streamURLs, self, seen)
+	nextWorker := normalizeUniqueNodeURLs(workerURLs, self, seen)
+
+	np.mu.Lock()
+	nextMap := make(map[string]RemoteNodeStatus, len(nextStream)+len(nextWorker))
+	assignTier := func(urls []string, tier string) {
+		for _, u := range urls {
+			if existing, ok := np.statuses[u]; ok {
+				existing.Tier = tier
+				nextMap[u] = existing
+			} else {
+				nextMap[u] = RemoteNodeStatus{URL: u, Tier: tier}
+			}
+		}
+	}
+	assignTier(nextStream, NodeTierStreamApp)
+	assignTier(nextWorker, NodeTierWorker)
+	np.streamOrder = nextStream
+	np.order = nextWorker
+	np.statuses = nextMap
+	np.mu.Unlock()
+}
+
+func normalizeUniqueNodeURLs(raw []string, self string, seen map[string]struct{}) []string {
+	out := make([]string, 0, len(raw))
+	for _, u := range raw {
 		u = strings.TrimRight(strings.TrimSpace(u), "/")
 		if u == "" || (!strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
 			continue
@@ -76,21 +117,9 @@ func (np *NodePool) SetNodes(rawURLs []string) {
 			continue
 		}
 		seen[u] = struct{}{}
-		nextOrder = append(nextOrder, u)
+		out = append(out, u)
 	}
-
-	np.mu.Lock()
-	nextMap := make(map[string]RemoteNodeStatus, len(nextOrder))
-	for _, u := range nextOrder {
-		if existing, ok := np.statuses[u]; ok {
-			nextMap[u] = existing
-		} else {
-			nextMap[u] = RemoteNodeStatus{URL: u}
-		}
-	}
-	np.order = nextOrder
-	np.statuses = nextMap
-	np.mu.Unlock()
+	return out
 }
 
 // Start runs background periodic /healthz checks across configured remote nodes until ctx is canceled.
@@ -116,8 +145,9 @@ func (np *NodePool) Start(ctx context.Context) {
 
 func (np *NodePool) orderSnapshot() []string {
 	np.mu.RLock()
-	out := make([]string, len(np.order))
-	copy(out, np.order)
+	out := make([]string, 0, len(np.streamOrder)+len(np.order))
+	out = append(out, np.streamOrder...)
+	out = append(out, np.order...)
 	np.mu.RUnlock()
 	return out
 }
@@ -142,7 +172,8 @@ func (np *NodePool) ProbeAll(ctx context.Context) []RemoteNodeStatus {
 
 	np.mu.Lock()
 	for _, st := range results {
-		if _, stillPresent := np.statuses[st.URL]; stillPresent {
+		if existing, stillPresent := np.statuses[st.URL]; stillPresent {
+			st.Tier = existing.Tier
 			np.statuses[st.URL] = st
 		}
 	}
@@ -181,17 +212,21 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 		Commit        string `json:"commit"`
 		VersionLabel  string `json:"version_label"`
 		BuildTime     string `json:"build_time"`
-		BotWorkers    int    `json:"bot_workers"`
-		ActiveStreams int64  `json:"active_streams"`
+		BotWorkers           int    `json:"bot_workers"`
+		ActiveStreams        int64  `json:"active_streams"`
+		MaxConcurrentStreams int    `json:"max_concurrent_streams"`
+		NodeRole             string `json:"node_role"`
 	}
 	if jErr := json.Unmarshal(body, &payload); jErr == nil {
 		st.Mode = payload.Mode
+		st.NodeRole = strings.TrimSpace(payload.NodeRole)
 		st.Version = strings.TrimSpace(payload.Version)
 		st.Commit = strings.TrimSpace(payload.Commit)
 		st.VersionLabel = strings.TrimSpace(payload.VersionLabel)
 		st.BuildTime = strings.TrimSpace(payload.BuildTime)
 		st.BotWorkers = payload.BotWorkers
 		st.ActiveStreams = payload.ActiveStreams
+		st.MaxConcurrentStreams = payload.MaxConcurrentStreams
 		if payload.Ready != nil {
 			st.Ready = *payload.Ready
 		} else {
@@ -207,14 +242,19 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 	return st
 }
 
-// Statuses returns current health snapshots for all configured remote workers.
+// Statuses returns current health snapshots for all configured remote workers (Tier-1 then Tier-2).
 func (np *NodePool) Statuses() []RemoteNodeStatus {
 	if np == nil {
 		return []RemoteNodeStatus{}
 	}
 	np.mu.RLock()
 	defer np.mu.RUnlock()
-	out := make([]RemoteNodeStatus, 0, len(np.order))
+	out := make([]RemoteNodeStatus, 0, len(np.streamOrder)+len(np.order))
+	for _, u := range np.streamOrder {
+		if st, ok := np.statuses[u]; ok {
+			out = append(out, st)
+		}
+	}
 	for _, u := range np.order {
 		if st, ok := np.statuses[u]; ok {
 			out = append(out, st)
@@ -223,32 +263,121 @@ func (np *NodePool) Statuses() []RemoteNodeStatus {
 	return out
 }
 
-// HealthyMirrors returns healthy remote worker URLs ordered least-loaded first.
+// HealthyMirrors returns healthy Tier-2 worker URLs ordered least-loaded first (for /dl/ and Metalink).
 func (np *NodePool) HealthyMirrors() []string {
+	return np.HealthyDownloadMirrors()
+}
+
+// HealthyDownloadMirrors returns healthy Tier-2 worker URLs only (excludes Tier-1 app stream nodes).
+func (np *NodePool) HealthyDownloadMirrors() []string {
 	if np == nil {
 		return nil
 	}
-	eligible := np.eligibleSorted()
-	out := make([]string, len(eligible))
-	for i := range eligible {
-		out[i] = eligible[i].URL
+	eligible := np.eligibleTierSorted(NodeTierWorker, 100, false)
+	if len(eligible) == 0 {
+		return nil
+	}
+	return urlsFromStatuses(eligible)
+}
+
+// HealthyTier1Mirrors returns healthy Tier-1 app stream URLs under the configured overflow soft cap.
+func (np *NodePool) HealthyTier1Mirrors(overflowPct int) []string {
+	if np == nil {
+		return nil
+	}
+	eligible := np.eligibleTierSorted(NodeTierStreamApp, overflowPct, true)
+	if len(eligible) == 0 {
+		return nil
+	}
+	return urlsFromStatuses(eligible)
+}
+
+// AppStreamMirrorTiers returns ordered Tier-1 app stream origins (under soft cap) and Tier-2 overflow origins.
+func (np *NodePool) AppStreamMirrorTiers(overflowPct int) (tier1 []string, tier2 []string) {
+	if np == nil {
+		return nil, nil
+	}
+	t1 := np.eligibleTierSorted(NodeTierStreamApp, overflowPct, true)
+	t2 := np.eligibleTierSorted(NodeTierWorker, 100, false)
+	return urlsFromStatuses(t1), urlsFromStatuses(t2)
+}
+
+func urlsFromStatuses(list []RemoteNodeStatus) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i := range list {
+		out[i] = list[i].URL
 	}
 	return out
 }
 
-// PickRedirectTarget selects the least-loaded healthy remote worker URL.
-// When includeSelf is true and selfActive <= the best remote node's ActiveStreams, it returns ("", false)
-// so the caller serves locally.
+// PickRedirectTarget selects the least-loaded healthy Tier-2 remote worker URL.
 func (np *NodePool) PickRedirectTarget(includeSelf bool, selfActive int64) (string, bool) {
 	if np == nil {
 		return "", false
 	}
-	eligible := np.eligibleSorted()
+	return np.pickRedirectFrom(np.eligibleTierSorted(NodeTierWorker, 100, false), includeSelf, selfActive)
+}
+
+// PickSplitTarget distributes individual HTTP Range segment requests across healthy Tier-2 workers.
+func (np *NodePool) PickSplitTarget(includeSelf bool) (string, bool) {
+	if np == nil {
+		return "", false
+	}
+	return np.pickSplitFrom(np.eligibleTierSorted(NodeTierWorker, 100, false), includeSelf)
+}
+
+// HealthyMirrorURLs returns healthy Tier-2 worker base URLs ordered best-first by active streams, latency, and bots.
+func (np *NodePool) HealthyMirrorURLs() []string {
+	return np.HealthyDownloadMirrors()
+}
+
+// PickWeightedTarget selects a Tier-2 target URL proportionally weighted by capacity, load, and latency.
+func (np *NodePool) PickWeightedTarget(includeSelf bool, selfActive int64) (string, bool) {
+	if np == nil {
+		return "", false
+	}
+	return np.pickWeightedFrom(np.eligibleTierSorted(NodeTierWorker, 100, false), includeSelf, selfActive)
+}
+
+// PickDownloadTarget selects a Tier-2 worker target for /dl/ or Web /watch according to routing mode.
+func (np *NodePool) PickDownloadTarget(mode string, includeSelf bool, selfActive int64) (string, bool) {
+	if np == nil {
+		return "", false
+	}
+	eligible := np.eligibleTierSorted(NodeTierWorker, 100, false)
+	return np.pickByMode(eligible, mode, includeSelf, selfActive)
+}
+
+// PickAppStreamTarget prioritizes healthy Tier-1 nodes below overflowPct before overflowing to Tier-2.
+func (np *NodePool) PickAppStreamTarget(mode string, includeSelf bool, selfActive int64, overflowPct int) (string, bool) {
+	if np == nil {
+		return "", false
+	}
+	if tier1 := np.eligibleTierSorted(NodeTierStreamApp, overflowPct, true); len(tier1) > 0 {
+		return np.pickByMode(tier1, mode, false, selfActive)
+	}
+	tier2 := np.eligibleTierSorted(NodeTierWorker, 100, false)
+	return np.pickByMode(tier2, mode, includeSelf, selfActive)
+}
+
+func (np *NodePool) pickByMode(eligible []RemoteNodeStatus, mode string, includeSelf bool, selfActive int64) (string, bool) {
+	switch mode {
+	case "redirect":
+		return np.pickRedirectFrom(eligible, includeSelf, selfActive)
+	case "split":
+		return np.pickWeightedFrom(eligible, includeSelf, selfActive)
+	default:
+		return "", false
+	}
+}
+
+func (np *NodePool) pickRedirectFrom(eligible []RemoteNodeStatus, includeSelf bool, selfActive int64) (string, bool) {
 	if len(eligible) == 0 {
 		return "", false
 	}
-
-	// Tie-break across nodes sharing the minimum active stream count via round-robin cursor.
 	minLoad := eligible[0].ActiveStreams
 	if includeSelf && selfActive < minLoad {
 		return "", false
@@ -270,14 +399,7 @@ func (np *NodePool) PickRedirectTarget(includeSelf bool, selfActive int64) (stri
 	return tied[idx].URL, true
 }
 
-// PickSplitTarget distributes individual HTTP Range segment requests across all
-// healthy remote workers (and self when includeSelf is true) in strict round-robin
-// order so bursty multi-thread downloaders (FDM/IDM) split evenly across nodes.
-func (np *NodePool) PickSplitTarget(includeSelf bool) (string, bool) {
-	if np == nil {
-		return "", false
-	}
-	eligible := np.eligibleSorted()
+func (np *NodePool) pickSplitFrom(eligible []RemoteNodeStatus, includeSelf bool) (string, bool) {
 	if len(eligible) == 0 {
 		return "", false
 	}
@@ -292,34 +414,10 @@ func (np *NodePool) PickSplitTarget(includeSelf bool) (string, bool) {
 	return eligible[idx].URL, true
 }
 
-// HealthyMirrorURLs returns healthy remote worker base URLs ordered best-first by
-// active stream load, probe latency, and bot worker capacity.
-func (np *NodePool) HealthyMirrorURLs() []string {
-	if np == nil {
-		return nil
-	}
-	eligible := np.eligibleSorted()
-	if len(eligible) == 0 {
-		return nil
-	}
-	out := make([]string, len(eligible))
-	for i := range eligible {
-		out[i] = eligible[i].URL
-	}
-	return out
-}
-
-// PickWeightedTarget selects a target URL proportionally weighted by worker bot
-// capacity, active stream load, and observed probe latency while avoiding slow nodes.
-func (np *NodePool) PickWeightedTarget(includeSelf bool, selfActive int64) (string, bool) {
-	if np == nil {
-		return "", false
-	}
-	eligible := np.eligibleSorted()
+func (np *NodePool) pickWeightedFrom(eligible []RemoteNodeStatus, includeSelf bool, selfActive int64) (string, bool) {
 	if len(eligible) == 0 {
 		return "", false
 	}
-
 	type weightedSlot struct {
 		url     string
 		tickets int
@@ -355,6 +453,50 @@ func (np *NodePool) PickWeightedTarget(includeSelf bool, selfActive int64) (stri
 	return eligible[0].URL, true
 }
 
+func isUnderSoftCap(st RemoteNodeStatus, overflowPct int) bool {
+	if st.MaxConcurrentStreams <= 0 {
+		return true
+	}
+	if overflowPct < 10 || overflowPct > 100 {
+		overflowPct = 85
+	}
+	softCap := (st.MaxConcurrentStreams * overflowPct) / 100
+	if softCap < 1 {
+		softCap = 1
+	}
+	return st.ActiveStreams < int64(softCap)
+}
+
+func (np *NodePool) eligibleTierSorted(wantTier string, overflowPct int, enforceCap bool) []RemoteNodeStatus {
+	np.mu.RLock()
+	urls := np.order
+	if wantTier == NodeTierStreamApp {
+		urls = np.streamOrder
+	}
+	out := make([]RemoteNodeStatus, 0, len(urls))
+	for _, u := range urls {
+		st, ok := np.statuses[u]
+		if !ok || !st.Healthy {
+			continue
+		}
+		if wantTier != "" && st.Tier != "" && st.Tier != wantTier {
+			continue
+		}
+		if enforceCap && !isUnderSoftCap(st, overflowPct) {
+			continue
+		}
+		out = append(out, st)
+	}
+	np.mu.RUnlock()
+
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && betterNode(out[j], out[j-1]); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
 func nodeWeightTickets(st RemoteNodeStatus) int {
 	bots := st.BotWorkers
 	if bots < 1 {
@@ -377,26 +519,6 @@ func nodeWeightTickets(st RemoteNodeStatus) int {
 		return 12
 	}
 	return tickets
-}
-
-func (np *NodePool) eligibleSorted() []RemoteNodeStatus {
-	np.mu.RLock()
-	out := make([]RemoteNodeStatus, 0, len(np.order))
-	for _, u := range np.order {
-		st, ok := np.statuses[u]
-		if !ok || !st.Healthy {
-			continue
-		}
-		out = append(out, st)
-	}
-	np.mu.RUnlock()
-
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && betterNode(out[j], out[j-1]); j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out
 }
 
 func betterNode(a, b RemoteNodeStatus) bool {

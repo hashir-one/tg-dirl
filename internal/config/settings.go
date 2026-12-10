@@ -52,6 +52,8 @@ type RuntimeSettings struct {
 	EnableBatchLinks     bool     `json:"enable_batch_links"`
 	MaintenanceMode      bool     `json:"maintenance_mode"`
 	WorkerNodes          []string `json:"worker_nodes"`
+	StreamWorkerNodes    []string `json:"stream_worker_nodes"`
+	StreamOverflowPct    int      `json:"stream_overflow_pct"`
 	WorkerRoutingMode    string   `json:"worker_routing_mode"`
 	WorkerIncludeSelf    bool     `json:"worker_include_self"`
 	KeepAliveEnabled        bool     `json:"keepalive_enabled"`
@@ -93,6 +95,8 @@ type RuntimePatch struct {
 	EnableBatchLinks     *bool     `json:"enable_batch_links,omitempty"`
 	MaintenanceMode      *bool     `json:"maintenance_mode,omitempty"`
 	WorkerNodes             *[]string `json:"worker_nodes,omitempty"`
+	StreamWorkerNodes       *[]string `json:"stream_worker_nodes,omitempty"`
+	StreamOverflowPct       *int      `json:"stream_overflow_pct,omitempty"`
 	WorkerRoutingMode       *string   `json:"worker_routing_mode,omitempty"`
 	WorkerIncludeSelf       *bool     `json:"worker_include_self,omitempty"`
 	KeepAliveEnabled        *bool     `json:"keepalive_enabled,omitempty"`
@@ -127,6 +131,7 @@ type BootSummary struct {
 	TGFilePoolSize      int    `json:"tg_file_pool_size"`
 	Port                string `json:"port"`
 	BotMode             string `json:"bot_mode"`
+	StreamAppOnly       bool   `json:"stream_app_only"`
 	NodeKey             string `json:"node_key"`
 	DatabaseMode        string `json:"database_mode"`
 	SessionDir          string `json:"session_dir"`
@@ -331,6 +336,12 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 	if rt.WorkerNodes != nil {
 		c.WorkerNodes = NormalizeWorkerNodes(rt.WorkerNodes)
 	}
+	if rt.StreamWorkerNodes != nil {
+		c.StreamWorkerNodes = NormalizeWorkerNodes(rt.StreamWorkerNodes)
+	}
+	if rt.StreamOverflowPct >= 10 && rt.StreamOverflowPct <= 100 {
+		c.StreamOverflowPct = rt.StreamOverflowPct
+	}
 	wMode := strings.ToLower(strings.TrimSpace(rt.WorkerRoutingMode))
 	if wMode == "mirror" || wMode == "redirect" || wMode == "split" || wMode == "off" {
 		c.WorkerRoutingMode = wMode
@@ -421,6 +432,8 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		EnableBatchLinks:     c.EnableBatchLinks,
 		MaintenanceMode:      c.MaintenanceMode,
 		WorkerNodes:             cloneStringSlice(c.WorkerNodes),
+		StreamWorkerNodes:       cloneStringSlice(c.StreamWorkerNodes),
+		StreamOverflowPct:       c.effectiveStreamOverflowPctLocked(),
 		WorkerRoutingMode:       c.effectiveWorkerRoutingLocked(),
 		WorkerIncludeSelf:       c.WorkerIncludeSelf,
 		KeepAliveEnabled:        c.KeepAliveEnabled,
@@ -482,6 +495,13 @@ func (c *Config) effectiveKeepAliveIntervalLocked() int {
 		return 3600
 	}
 	return c.KeepAliveIntervalSec
+}
+
+func (c *Config) effectiveStreamOverflowPctLocked() int {
+	if c.StreamOverflowPct < 10 || c.StreamOverflowPct > 100 {
+		return 85
+	}
+	return c.StreamOverflowPct
 }
 
 func (c *Config) effectiveWorkerRoutingLocked() string {
@@ -597,6 +617,15 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	}
 	if p.WorkerNodes != nil {
 		next.WorkerNodes = NormalizeWorkerNodes(*p.WorkerNodes)
+	}
+	if p.StreamWorkerNodes != nil {
+		next.StreamWorkerNodes = NormalizeWorkerNodes(*p.StreamWorkerNodes)
+	}
+	if p.StreamOverflowPct != nil {
+		if *p.StreamOverflowPct < 10 || *p.StreamOverflowPct > 100 {
+			return next, errors.New("stream_overflow_pct must be between 10 and 100")
+		}
+		next.StreamOverflowPct = *p.StreamOverflowPct
 	}
 	if p.WorkerRoutingMode != nil {
 		rm := strings.ToLower(strings.TrimSpace(*p.WorkerRoutingMode))
@@ -1135,10 +1164,28 @@ func (c *Config) IsWorkerMode() bool {
 	return strings.EqualFold(c.BotMode, "worker")
 }
 
+func (c *Config) IsStreamAppOnly() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.StreamAppOnly
+}
+
 func (c *Config) GetWorkerNodes() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return cloneStringSlice(c.WorkerNodes)
+}
+
+func (c *Config) GetStreamWorkerNodes() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneStringSlice(c.StreamWorkerNodes)
+}
+
+func (c *Config) GetStreamOverflowPct() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveStreamOverflowPctLocked()
 }
 
 func (c *Config) GetWorkerRoutingMode() string {
@@ -1165,9 +1212,10 @@ func (c *Config) GetKeepAliveTargets() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	self := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
-	raw := make([]string, 0, len(c.KeepAliveURLs)+len(c.WorkerNodes))
+	raw := make([]string, 0, len(c.KeepAliveURLs)+len(c.WorkerNodes)+len(c.StreamWorkerNodes))
 	if c.KeepAliveIncludeWorkers {
 		raw = append(raw, c.WorkerNodes...)
+		raw = append(raw, c.StreamWorkerNodes...)
 	}
 	raw = append(raw, c.KeepAliveURLs...)
 	normalized := NormalizeWorkerNodes(raw)
@@ -1282,6 +1330,7 @@ func (c *Config) GetBootSummary() BootSummary {
 		TGFilePoolSize:      c.TGFilePoolSize,
 		Port:                c.Port,
 		BotMode:             c.effectiveBotModeLocked(),
+		StreamAppOnly:       c.StreamAppOnly,
 		NodeKey:             c.nodeKeyLocked(),
 		DatabaseMode:        dbMode,
 		SessionDir:          c.SessionDir,
@@ -1316,6 +1365,8 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "ENABLE_BATCH_LINKS=%t\n", rt.EnableBatchLinks)
 	fmt.Fprintf(&sb, "MAINTENANCE_MODE=%t\n", rt.MaintenanceMode)
 	fmt.Fprintf(&sb, "WORKER_NODES=%s\n", strings.Join(rt.WorkerNodes, ","))
+	fmt.Fprintf(&sb, "STREAM_WORKER_NODES=%s\n", strings.Join(rt.StreamWorkerNodes, ","))
+	fmt.Fprintf(&sb, "STREAM_OVERFLOW_PCT=%d\n", rt.StreamOverflowPct)
 	fmt.Fprintf(&sb, "WORKER_ROUTING_MODE=%s\n", rt.WorkerRoutingMode)
 	fmt.Fprintf(&sb, "WORKER_INCLUDE_SELF=%t\n", rt.WorkerIncludeSelf)
 	fmt.Fprintf(&sb, "KEEPALIVE_ENABLED=%t\n", rt.KeepAliveEnabled)

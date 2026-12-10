@@ -198,4 +198,38 @@ class ClusterRangeMathTest {
         assertEquals("https://wa.hxdev.in", afterPenalty)
         selector.releaseInflight(afterPenalty)
     }
+
+    @Test
+    fun mirrorHostSelectorPrioritizesTier1UntilCooldownOrExclusion() {
+        val selector = MirrorHostSelector()
+        selector.setTieredMirrors(
+            tier1Origins = listOf("https://node3.hxdev.in/"),
+            overflowOrigins = listOf("https://node1.koyeb.app", "https://node2.koyeb.app"),
+        )
+        val now = 2_000_000L
+
+        // Concurrent picks remain exclusively pinned to healthy Tier-1 node3 even while inflight > 0.
+        val p1 = selector.acquireBestOrigin("https://oracle.hxdev.in", now)
+        val p2 = selector.acquireBestOrigin("https://oracle.hxdev.in", now)
+        assertEquals("https://node3.hxdev.in", p1)
+        assertEquals("https://node3.hxdev.in", p2)
+
+        // Hedged race excluding node3 spills straight to Tier-2 overflow pool.
+        val hedge = selector.acquireBestOrigin("https://oracle.hxdev.in", now, excludeOrigins = setOf("https://node3.hxdev.in"))
+        assertTrue(hedge == "https://node1.koyeb.app" || hedge == "https://node2.koyeb.app")
+        selector.releaseInflight(p1)
+        selector.releaseInflight(p2)
+        selector.releaseInflight(hedge)
+
+        // Cooling down node3 (e.g. 429 or 1.8s hedge loss) cleanly routes chunks to Tier-2 for 45s.
+        selector.recordDegraded("https://node3.hxdev.in", 45_000L, now)
+        val spilled = selector.acquireBestOrigin("https://oracle.hxdev.in", now + 1_000L)
+        assertTrue(spilled == "https://node1.koyeb.app" || spilled == "https://node2.koyeb.app")
+        selector.releaseInflight(spilled)
+
+        // After 45s cooldown expires, Tier-1 node3 automatically regains priority.
+        val recovered = selector.acquireBestOrigin("https://oracle.hxdev.in", now + 46_000L)
+        assertEquals("https://node3.hxdev.in", recovered)
+        selector.releaseInflight(recovered)
+    }
 }
