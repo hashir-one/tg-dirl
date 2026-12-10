@@ -43,11 +43,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -55,16 +52,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.cos
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
- * Full-screen Stage 2 cinema reveal that seamlessly follows Android's
- * native [androidx.core.splashscreen.SplashScreen] window with an orbital
- * gold reveal, multi-sweep Vault Prism sheen, and choreographed wordmark.
+ * Full-screen Stage 2 Aurora cinema reveal matching the Aurora Ribbon Play icon,
+ * featuring atmospheric Northern-Lights waves, a Pure Glass prism badge,
+ * and choreographed Aurora · Play wordmark.
  */
 @Composable
 fun AuroraSplashOverlay(
@@ -78,23 +73,22 @@ fun AuroraSplashOverlay(
         exit = fadeOut(animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)) +
             scaleOut(targetScale = 1.05f, animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)),
     ) {
-        val emblemScale = remember { Animatable(0.78f) }
-        val emblemAlpha = remember { Animatable(0.72f) }
+        val emblemScale = remember { Animatable(0.76f) }
+        val emblemAlpha = remember { Animatable(0.70f) }
         val orbitalAlpha = remember { Animatable(0f) }
         val sheenOffset = remember { Animatable(-0.55f) }
-        val sheen2Offset = remember { Animatable(-0.60f) }
         val wordAlpha = remember { Animatable(0f) }
-        val wordSlideDp = remember { Animatable(16f) }
-        val wordSpacingSp = remember { Animatable(11.5f) }
+        val wordSlideDp = remember { Animatable(14f) }
+        val wordSpacingSp = remember { Animatable(4.8f) }
         val subtitleAlpha = remember { Animatable(0f) }
         val barProgress = remember { Animatable(0f) }
 
-        val infinite = rememberInfiniteTransition(label = "splash_ambient")
+        val infinite = rememberInfiniteTransition(label = "splash_aurora")
         val ambientPulse by infinite.animateFloat(
-            initialValue = 0.80f,
-            targetValue = 1.10f,
+            initialValue = 0.85f,
+            targetValue = 1.12f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = 2500, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "aura_pulse",
@@ -103,7 +97,7 @@ fun AuroraSplashOverlay(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 7200, easing = LinearEasing),
+                animation = tween(durationMillis = 7600, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "orbital_spin",
@@ -112,7 +106,7 @@ fun AuroraSplashOverlay(
             initialValue = -0.35f,
             targetValue = 1.35f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1150, easing = LinearEasing),
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "bar_shimmer",
@@ -120,7 +114,7 @@ fun AuroraSplashOverlay(
 
         LaunchedEffect(Unit) {
             launch {
-                emblemAlpha.animateTo(1f, tween(340, easing = LinearOutSlowInEasing))
+                emblemAlpha.animateTo(1f, tween(360, easing = LinearOutSlowInEasing))
             }
             launch {
                 emblemScale.animateTo(
@@ -133,15 +127,11 @@ fun AuroraSplashOverlay(
             }
             launch {
                 delay(120L)
-                orbitalAlpha.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
+                orbitalAlpha.animateTo(1f, tween(600, easing = FastOutSlowInEasing))
             }
             launch {
-                delay(240L)
-                sheenOffset.animateTo(1.55f, tween(920, easing = FastOutSlowInEasing))
-            }
-            launch {
-                delay(760L)
-                sheen2Offset.animateTo(1.55f, tween(860, easing = FastOutSlowInEasing))
+                delay(260L)
+                sheenOffset.animateTo(1.55f, tween(980, easing = FastOutSlowInEasing))
             }
             launch {
                 delay(260L)
@@ -149,11 +139,11 @@ fun AuroraSplashOverlay(
             }
             launch {
                 delay(260L)
-                wordSlideDp.animateTo(0f, tween(600, easing = FastOutSlowInEasing))
+                wordSlideDp.animateTo(0f, tween(580, easing = FastOutSlowInEasing))
             }
             launch {
                 delay(260L)
-                wordSpacingSp.animateTo(6.5f, tween(760, easing = FastOutSlowInEasing))
+                wordSpacingSp.animateTo(0.6f, tween(760, easing = FastOutSlowInEasing))
             }
             launch {
                 delay(520L)
@@ -168,9 +158,8 @@ fun AuroraSplashOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF040406))
+                .background(Color(0xFF040509))
                 .pointerInput(Unit) {
-                    // Absorb clicks cleanly while overlay covers active startup destinations.
                     awaitPointerEventScope {
                         while (true) {
                             awaitPointerEvent()
@@ -179,21 +168,59 @@ fun AuroraSplashOverlay(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            // Warm studio radial spotlight behind the Vault Prism
+            // Northern-Lights Aurora Backdrop Curtains + Ambient Spotlight
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width * 0.5f, size.height * 0.43f)
-                val glowRadius = size.minDimension * 0.68f * ambientPulse
+                val center = Offset(size.width * 0.5f, size.height * 0.42f)
+                val glowRadius = size.minDimension * 0.72f * ambientPulse
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to Color(0x36D4AF37),
-                        0.36f to Color(0x1AF6DF8A),
-                        0.72f to Color(0x089E7818),
+                        0.0f to Color(0x2E34D399),
+                        0.36f to Color(0x2238BDF8),
+                        0.68f to Color(0x18D4AF37),
                         1.0f to Color.Transparent,
                         center = center,
                         radius = glowRadius,
                     ),
                     radius = glowRadius,
                     center = center,
+                )
+
+                val curtain1 = Path().apply {
+                    moveTo(-size.width * 0.08f, size.height * 0.39f)
+                    cubicTo(
+                        size.width * 0.28f,
+                        size.height * 0.27f,
+                        size.width * 0.56f,
+                        size.height * 0.44f,
+                        size.width * 1.08f,
+                        size.height * 0.32f,
+                    )
+                }
+                drawPath(
+                    path = curtain1,
+                    brush = Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color(0x2238BDF8), Color(0x2434D399), Color.Transparent),
+                    ),
+                    style = Stroke(width = 36.dp.toPx(), cap = StrokeCap.Round),
+                )
+
+                val curtain2 = Path().apply {
+                    moveTo(-size.width * 0.06f, size.height * 0.45f)
+                    cubicTo(
+                        size.width * 0.34f,
+                        size.height * 0.36f,
+                        size.width * 0.64f,
+                        size.height * 0.51f,
+                        size.width * 1.06f,
+                        size.height * 0.40f,
+                    )
+                }
+                drawPath(
+                    path = curtain2,
+                    brush = Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color(0x20D4AF37), Color(0x26F6DF8A), Color.Transparent),
+                    ),
+                    style = Stroke(width = 22.dp.toPx(), cap = StrokeCap.Round),
                 )
             }
 
@@ -203,198 +230,59 @@ fun AuroraSplashOverlay(
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(168.dp),
+                    modifier = Modifier.size(172.dp),
                 ) {
-                    // Rotating concentric champagne-gold orbital arcs
+                    // Rotating Teal -> Emerald -> Gold Orbital Aurora Ring
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
                             .alpha(orbitalAlpha.value),
                     ) {
-                        val pad = size.width * 0.06f
+                        val pad = size.width * 0.05f
                         val arcRect = Size(size.width - pad * 2f, size.height - pad * 2f)
-                        val innerPad = size.width * 0.12f
-                        val innerRect = Size(size.width - innerPad * 2f, size.height - innerPad * 2f)
-
                         rotate(degrees = orbitalSpin) {
                             drawArc(
                                 brush = Brush.sweepGradient(
                                     0.0f to Color.Transparent,
-                                    0.35f to Color(0xAAFFF5CE),
-                                    0.65f to Color(0x66D4AF37),
+                                    0.32f to Color(0xAA38BDF8),
+                                    0.58f to Color(0xB834D399),
+                                    0.82f to Color(0xCCF6DF8A),
                                     1.0f to Color.Transparent,
                                 ),
                                 startAngle = 0f,
-                                sweepAngle = 210f,
+                                sweepAngle = 240f,
                                 useCenter = false,
                                 topLeft = Offset(pad, pad),
                                 size = arcRect,
-                                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
-                            )
-                        }
-                        rotate(degrees = -orbitalSpin * 0.6f) {
-                            drawArc(
-                                color = Color(0x38F6DF8A),
-                                startAngle = 30f,
-                                sweepAngle = 300f,
-                                useCenter = false,
-                                topLeft = Offset(innerPad, innerPad),
-                                size = innerRect,
-                                style = Stroke(
-                                    width = 1.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 16f), 0f),
-                                ),
+                                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
                             )
                         }
                     }
 
-                    // Sculpted Vault Prism Emblem matched identically to adaptive icon
-                    Canvas(
+                    // Pure Crystal Glass Container framing the Aurora Ribbon Play Emblem
+                    Box(
                         modifier = Modifier
-                            .size(116.dp)
+                            .size(124.dp)
                             .graphicsLayer {
                                 scaleX = emblemScale.value
                                 scaleY = emblemScale.value
                                 alpha = emblemAlpha.value
-                            },
-                    ) {
-                        val w = size.width
-                        val h = size.height
-                        val cx = w * 0.5f
-                        val cy = h * 0.5f
-                        val outerRadius = w * 0.43f
-                        val innerRadius = w * 0.365f
-
-                        fun hexPath(radius: Float): Path {
-                            val p = Path()
-                            for (i in 0 until 6) {
-                                val angleRad = Math.toRadians((-90 + i * 60).toDouble())
-                                val x = cx + (radius * cos(angleRad)).toFloat()
-                                val y = cy + (radius * sin(angleRad)).toFloat()
-                                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
                             }
-                            p.close()
-                            return p
-                        }
-
-                        val outerHex = hexPath(outerRadius)
-                        val innerHex = hexPath(innerRadius)
-
-                        // Outer hex obsidian vault body
-                        drawPath(
-                            path = outerHex,
-                            brush = Brush.radialGradient(
-                                0.0f to Color(0xFF1A1922),
-                                0.72f to Color(0xFF0C0C11),
-                                1.0f to Color(0xFF07070B),
-                                center = Offset(cx, cy - outerRadius * 0.18f),
-                                radius = outerRadius * 1.25f,
-                            ),
-                        )
-
-                        // Outer metallic gold chamfer bezel
-                        drawPath(
-                            path = outerHex,
-                            brush = Brush.linearGradient(
-                                0.0f to Color(0xFFFFF5CE),
-                                0.48f to Color(0xFFD4AF37),
-                                1.0f to Color(0xFF87610F),
-                                start = Offset(cx - outerRadius * 0.85f, cy - outerRadius),
-                                end = Offset(cx + outerRadius * 0.85f, cy + outerRadius),
-                            ),
-                            style = Stroke(
-                                width = w * 0.044f,
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
-                        )
-
-                        // Inner delicate bevel ring
-                        drawPath(
-                            path = innerHex,
-                            color = Color(0x4DF6DF8A),
-                            style = Stroke(
-                                width = w * 0.015f,
-                                join = StrokeJoin.Round,
-                            ),
-                        )
-
-                        // Sculpted 2-Facet Champagne Gold Play Prism
-                        val triLeft = cx - outerRadius * 0.30f
-                        val triRight = cx + outerRadius * 0.56f
-                        val triTop = cy - outerRadius * 0.50f
-                        val triBot = cy + outerRadius * 0.50f
-
-                        val upperFacet = Path().apply {
-                            moveTo(triLeft, triTop)
-                            lineTo(triRight, cy)
-                            lineTo(triLeft, cy)
-                            close()
-                        }
-                        val lowerFacet = Path().apply {
-                            moveTo(triLeft, cy)
-                            lineTo(triRight, cy)
-                            lineTo(triLeft, triBot)
-                            close()
-                        }
-                        val ridgeFacet = Path().apply {
-                            moveTo(triLeft, triTop)
-                            lineTo(triRight, cy)
-                            lineTo(triRight - outerRadius * 0.11f, cy)
-                            lineTo(triLeft, triTop + outerRadius * 0.075f)
-                            close()
-                        }
-
-                        drawPath(
-                            path = upperFacet,
-                            brush = Brush.linearGradient(
-                                0.0f to Color(0xFFFFF7D6),
-                                0.60f to Color(0xFFE8C764),
-                                1.0f to Color(0xFFD4AF37),
-                                start = Offset(triLeft, triTop),
-                                end = Offset(triRight, cy),
-                            ),
-                        )
-                        drawPath(
-                            path = lowerFacet,
-                            brush = Brush.linearGradient(
-                                0.0f to Color(0xFFD4AF37),
-                                0.62f to Color(0xFFA8801C),
-                                1.0f to Color(0xFF825D0D),
-                                start = Offset(triLeft, cy),
-                                end = Offset(triRight, triBot),
-                            ),
-                        )
-                        drawPath(
-                            path = ridgeFacet,
-                            color = Color(0x48FFFFFF),
-                        )
-
-                        // Primary + subtle secondary specular sweep tightly masked inside the Vault Prism
-                        clipPath(outerHex) {
+                            .auroraPureGlass(shape = RoundedCornerShape(34.dp), strong = true),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.size(96.dp)) {
+                            drawAuroraRibbonEmblem()
                             if (sheenOffset.value in -0.55f..1.55f) {
-                                val bandStart = w * sheenOffset.value
-                                val bandWidth = w * 0.42f
+                                val bandStart = size.width * sheenOffset.value
+                                val bandWidth = size.width * 0.36f
                                 drawRect(
                                     brush = Brush.linearGradient(
                                         0.0f to Color.Transparent,
-                                        0.5f to Color(0x5EFFF7D6),
+                                        0.5f to Color(0x48FFFFFF),
                                         1.0f to Color.Transparent,
                                         start = Offset(bandStart, 0f),
-                                        end = Offset(bandStart + bandWidth, h * 0.85f),
-                                    ),
-                                )
-                            }
-                            if (sheen2Offset.value in -0.60f..1.55f) {
-                                val band2Start = w * sheen2Offset.value
-                                val band2Width = w * 0.24f
-                                drawRect(
-                                    brush = Brush.linearGradient(
-                                        0.0f to Color.Transparent,
-                                        0.5f to Color(0x3DFFF5CE),
-                                        1.0f to Color.Transparent,
-                                        start = Offset(band2Start, 0f),
-                                        end = Offset(band2Start + band2Width, h * 0.85f),
+                                        end = Offset(bandStart + bandWidth, size.height * 0.85f),
                                     ),
                                 )
                             }
@@ -402,7 +290,7 @@ fun AuroraSplashOverlay(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -415,12 +303,9 @@ fun AuroraSplashOverlay(
                             )
                         },
                 ) {
-                    Text(
-                        text = "AURORAPLAY",
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                    AuroraPlayWordmark(
+                        fontSize = 25.sp,
                         letterSpacing = wordSpacingSp.value.sp,
-                        color = Color(0xFFFAF5E8),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
@@ -434,7 +319,7 @@ fun AuroraSplashOverlay(
                                 .height(1.dp)
                                 .background(
                                     Brush.horizontalGradient(
-                                        listOf(Color.Transparent, Color(0x99D4AF37)),
+                                        listOf(Color.Transparent, Color(0x9934D399)),
                                     ),
                                 ),
                         )
@@ -442,8 +327,8 @@ fun AuroraSplashOverlay(
                             text = "PRIVATE CINEMA",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 3.6.sp,
-                            color = Color(0xFFD4AF37).copy(alpha = 0.84f),
+                            letterSpacing = 3.4.sp,
+                            color = Color(0xFFF6DF8A).copy(alpha = 0.84f),
                         )
                         Box(
                             modifier = Modifier
@@ -451,7 +336,7 @@ fun AuroraSplashOverlay(
                                 .height(1.dp)
                                 .background(
                                     Brush.horizontalGradient(
-                                        listOf(Color(0x99D4AF37), Color.Transparent),
+                                        listOf(Color(0x99F6DF8A), Color.Transparent),
                                     ),
                                 ),
                         )
@@ -460,14 +345,14 @@ fun AuroraSplashOverlay(
 
                 Spacer(modifier = Modifier.height(22.dp))
 
-                // Sleek molten gold cinema loading filament
+                // Sleek Aurora-to-Gold shimmering loading filament
                 Box(
                     modifier = Modifier
                         .width(136.dp)
                         .height(3.5.dp)
                         .alpha(wordAlpha.value)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0x26FFFFFF)),
+                        .background(Color(0x24FFFFFF)),
                 ) {
                     Box(
                         modifier = Modifier
@@ -477,9 +362,9 @@ fun AuroraSplashOverlay(
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
-                                        Color(0xFF9E7818),
-                                        Color(0xFFD4AF37),
-                                        Color(0xFFFFF4C8),
+                                        Color(0xFF38BDF8),
+                                        Color(0xFF34D399),
+                                        Color(0xFFF6DF8A),
                                         Color(0xFFD4AF37),
                                     ),
                                     startX = barShimmer * 280f,

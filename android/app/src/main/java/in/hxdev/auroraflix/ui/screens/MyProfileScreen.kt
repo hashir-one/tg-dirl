@@ -90,10 +90,12 @@ import `in`.hxdev.auroraflix.data.update.AppUpdateManager
 import `in`.hxdev.auroraflix.data.update.AppUpdateMath
 import `in`.hxdev.auroraflix.data.update.AppUpdateState
 import `in`.hxdev.auroraflix.ui.components.AuroraGlossyButton
+import `in`.hxdev.auroraflix.ui.components.AuroraPlayWordmark
 import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
 import `in`.hxdev.auroraflix.ui.components.ContinueWatchingCard
 import `in`.hxdev.auroraflix.ui.components.PosterCard
 import `in`.hxdev.auroraflix.ui.components.ProfileAvatarBadge
+import `in`.hxdev.auroraflix.ui.components.auroraPureGlass
 import `in`.hxdev.auroraflix.ui.theme.GlassBorderSoft
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
@@ -165,9 +167,20 @@ fun MyProfileScreen(
     val cw = home?.continueWatching.orEmpty()
     val navBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+            .background(
+                Brush.radialGradient(
+                    0.0f to Color(0x1C38BDF8),
+                    0.5f to GoldPrimary.copy(alpha = 0.08f),
+                    1.0f to Color.Transparent,
+                ),
+            ),
+    ) {
         Scaffold(
-            containerColor = ObsidianBg,
+            containerColor = Color.Transparent,
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbar,
@@ -203,19 +216,13 @@ fun MyProfileScreen(
                                 letterSpacing = 1.4.sp,
                             )
                             Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "My AuroraPlay",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            AuroraPlayWordmark(fontSize = 24.sp)
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(ObsidianCard)
-                                .border(1.dp, GoldBorder, RoundedCornerShape(50))
+                                .auroraPureGlass(shape = CircleShape, accentRim = true)
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         ) {
                             AuroraVaultMiniCrest(size = 15.dp)
@@ -237,29 +244,7 @@ fun MyProfileScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(passportShape)
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to ObsidianElevated,
-                                    1.0f to ObsidianCard,
-                                ),
-                            )
-                            .background(
-                                Brush.horizontalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.65f to GoldPrimary.copy(alpha = 0.08f),
-                                    1.0f to GoldBright.copy(alpha = 0.14f),
-                                ),
-                            )
-                            .border(
-                                width = 1.dp,
-                                brush = Brush.verticalGradient(
-                                    0.0f to GoldBright.copy(alpha = 0.62f),
-                                    0.5f to GoldBorder,
-                                    1.0f to GoldDeep.copy(alpha = 0.28f),
-                                ),
-                                shape = passportShape,
-                            )
+                            .auroraPureGlass(shape = passportShape, strong = true, accentRim = true)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -437,9 +422,7 @@ fun MyProfileScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(deckShape)
-                            .background(ObsidianCard)
-                            .border(1.dp, GoldBorder, deckShape)
+                            .auroraPureGlass(shape = deckShape, strong = true)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -637,9 +620,7 @@ fun MyProfileScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(ObsidianCard)
-                            .border(1.dp, GoldBorder, RoundedCornerShape(18.dp))
+                            .auroraPureGlass(shape = RoundedCornerShape(18.dp), strong = true)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -732,9 +713,7 @@ fun MyProfileScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(ObsidianCard)
-                            .border(1.dp, GoldBorder, RoundedCornerShape(18.dp))
+                            .auroraPureGlass(shape = RoundedCornerShape(18.dp), strong = true)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -839,9 +818,7 @@ private fun ProfileStatTile(
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
-            .clip(shape)
-            .background(ObsidianCard)
-            .border(1.dp, GoldBorder, shape)
+            .auroraPureGlass(shape = shape, strong = false)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

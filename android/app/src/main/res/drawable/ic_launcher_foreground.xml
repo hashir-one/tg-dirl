@@ -6,87 +6,60 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Outer Obsidian Vault Hexagon Shield (strictly within 66dp adaptive safe zone) -->
-    <path
-        android:pathData="M54,23.5 L80.5,38.8 L80.5,69.2 L54,84.5 L27.5,69.2 L27.5,38.8 Z"
-        android:strokeLineJoin="round"
-        android:strokeWidth="2.8">
+    <!-- Upper Flowing Aurora Borealis Ribbon (Teal -> Emerald -> Champagne Gold) -->
+    <path android:pathData="M26,28 C44,16 66,24 85,48 C70,40 50,35 34,42 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:centerX="54"
-                android:centerY="47"
-                android:gradientRadius="36"
-                android:type="radial">
-                <item android:color="#1A1922" android:offset="0.0" />
-                <item android:color="#0C0C11" android:offset="0.72" />
-                <item android:color="#07070B" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:endX="81"
-                android:endY="85"
-                android:startX="27"
-                android:startY="23"
+                android:endX="88"
+                android:endY="56"
+                android:startX="18"
+                android:startY="22"
                 android:type="linear">
-                <item android:color="#FFF5CE" android:offset="0.0" />
-                <item android:color="#D4AF37" android:offset="0.48" />
-                <item android:color="#87610F" android:offset="1.0" />
+                <item android:color="#38BDF8" android:offset="0.0" />
+                <item android:color="#34D399" android:offset="0.52" />
+                <item android:color="#F6DF8A" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Recessed Inner Bevel Ring -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,28.5 L76.2,41.3 L76.2,66.7 L54,79.5 L31.8,66.7 L31.8,41.3 Z"
-        android:strokeColor="#38F6DF8A"
-        android:strokeLineJoin="round"
-        android:strokeWidth="1.0" />
-
-    <!-- Subtle Upper Chamfer Glint -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M31.8,41.3 L54,28.5 L76.2,41.3"
-        android:strokeColor="#52FFF5CE"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="1.1" />
-
-    <!-- Sculpted Play Prism — Upper Champagne Specular Facet -->
-    <path android:pathData="M45.5,38.5 L71,54 L45.5,54 Z">
+    <!-- Primary Champagne Gold Play Wing -->
+    <path android:pathData="M34,31 L84,54 L34,77 C39,63 39,45 34,31 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="68"
-                android:endY="54"
-                android:startX="45"
-                android:startY="38"
+                android:endX="86"
+                android:endY="62"
+                android:startX="30"
+                android:startY="30"
                 android:type="linear">
                 <item android:color="#FFF7D6" android:offset="0.0" />
-                <item android:color="#E8C764" android:offset="0.58" />
+                <item android:color="#E6C35A" android:offset="0.55" />
                 <item android:color="#D4AF37" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Sculpted Play Prism — Lower Molten Gold Facet -->
-    <path android:pathData="M45.5,54 L71,54 L45.5,69.5 Z">
+    <!-- Lower Folding Amber-Gold Ribbon -->
+    <path android:pathData="M26,80 C44,92 66,84 85,60 C70,68 50,73 34,66 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="65"
-                android:endY="66"
-                android:startX="45.5"
-                android:startY="54"
+                android:endX="84"
+                android:endY="86"
+                android:startX="24"
+                android:startY="62"
                 android:type="linear">
                 <item android:color="#D4AF37" android:offset="0.0" />
-                <item android:color="#A8801C" android:offset="0.6" />
                 <item android:color="#825D0D" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Crisp Knife-Edge Specular Ridge -->
+    <!-- Inner Obsidian Glass Delta Core -->
+    <path
+        android:fillColor="#0A0B10"
+        android:pathData="M39,42 L67,54 L39,66 Z" />
+
+    <!-- Specular Top Bevel Rim Catch -->
     <path
         android:fillColor="#48FFFFFF"
-        android:pathData="M45.5,38.5 L71,54 L67.6,54 L45.5,40.8 Z" />
+        android:pathData="M34,31 L84,54 L79,54 L34.8,33.5 Z" />
 </vector>

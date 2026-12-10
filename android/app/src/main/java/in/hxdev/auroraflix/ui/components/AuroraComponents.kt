@@ -73,15 +73,22 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
@@ -555,47 +562,155 @@ fun AuroraGlossyButton(
     }
 }
 
+fun DrawScope.drawAuroraRibbonEmblem(
+    cx: Float = size.width * 0.5f,
+    cy: Float = size.height * 0.5f,
+    emblemSize: Float = minOf(size.width, size.height),
+): Path {
+    val s = emblemSize / 108f
+    val ox = cx - emblemSize * 0.5f
+    val oy = cy - emblemSize * 0.5f
+
+    val topRibbon = Path().apply {
+        moveTo(ox + 26f * s, oy + 28f * s)
+        cubicTo(ox + 44f * s, oy + 16f * s, ox + 66f * s, oy + 24f * s, ox + 85f * s, oy + 48f * s)
+        cubicTo(ox + 70f * s, oy + 40f * s, ox + 50f * s, oy + 35f * s, ox + 34f * s, oy + 42f * s)
+        close()
+    }
+    drawPath(
+        path = topRibbon,
+        brush = Brush.linearGradient(
+            0.0f to Color(0xFF38BDF8),
+            0.52f to Color(0xFF34D399),
+            1.0f to Color(0xFFF6DF8A),
+            start = Offset(ox + 18f * s, oy + 22f * s),
+            end = Offset(ox + 88f * s, oy + 56f * s),
+        ),
+    )
+
+    val playWing = Path().apply {
+        moveTo(ox + 34f * s, oy + 31f * s)
+        lineTo(ox + 84f * s, oy + 54f * s)
+        lineTo(ox + 34f * s, oy + 77f * s)
+        cubicTo(ox + 39f * s, oy + 63f * s, ox + 39f * s, oy + 45f * s, ox + 34f * s, oy + 31f * s)
+        close()
+    }
+    drawPath(
+        path = playWing,
+        brush = Brush.linearGradient(
+            0.0f to Color(0xFFFFF7D6),
+            0.55f to Color(0xFFE6C35A),
+            1.0f to Color(0xFFD4AF37),
+            start = Offset(ox + 30f * s, oy + 30f * s),
+            end = Offset(ox + 86f * s, oy + 62f * s),
+        ),
+    )
+
+    val lowerRibbon = Path().apply {
+        moveTo(ox + 26f * s, oy + 80f * s)
+        cubicTo(ox + 44f * s, oy + 92f * s, ox + 66f * s, oy + 84f * s, ox + 85f * s, oy + 60f * s)
+        cubicTo(ox + 70f * s, oy + 68f * s, ox + 50f * s, oy + 73f * s, ox + 34f * s, oy + 66f * s)
+        close()
+    }
+    drawPath(
+        path = lowerRibbon,
+        brush = Brush.linearGradient(
+            0.0f to Color(0xFFD4AF37),
+            1.0f to Color(0xFF825D0D),
+            start = Offset(ox + 24f * s, oy + 62f * s),
+            end = Offset(ox + 84f * s, oy + 86f * s),
+        ),
+    )
+
+    val innerCore = Path().apply {
+        moveTo(ox + 39f * s, oy + 42f * s)
+        lineTo(ox + 67f * s, oy + 54f * s)
+        lineTo(ox + 39f * s, oy + 66f * s)
+        close()
+    }
+    drawPath(path = innerCore, color = Color(0xFF0A0B10))
+
+    val specularRim = Path().apply {
+        moveTo(ox + 34f * s, oy + 31f * s)
+        lineTo(ox + 84f * s, oy + 54f * s)
+        lineTo(ox + 79f * s, oy + 54f * s)
+        lineTo(ox + 34.8f * s, oy + 33.5f * s)
+        close()
+    }
+    drawPath(path = specularRim, color = Color(0x48FFFFFF))
+
+    return playWing
+}
+
 @Composable
 fun AuroraVaultMiniCrest(
     size: Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
-    val accentPrimary = GoldPrimary
-    val accentBright = GoldBright
-    val accentDeep = GoldDeep
-    val cardBg = ObsidianCard
     Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val cx = w * 0.5f
-        val cy = h * 0.5f
-        val r = w * 0.44f
-        val hex = Path().apply {
-            for (i in 0 until 6) {
-                val rad = Math.toRadians((-90 + i * 60).toDouble())
-                val x = cx + (r * cos(rad)).toFloat()
-                val y = cy + (r * sin(rad)).toFloat()
-                if (i == 0) moveTo(x, y) else lineTo(x, y)
-            }
-            close()
-        }
-        drawPath(path = hex, color = cardBg)
-        drawPath(
-            path = hex,
-            brush = Brush.linearGradient(listOf(accentBright, accentPrimary, accentDeep)),
-            style = Stroke(width = w * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        val tri = Path().apply {
-            moveTo(cx - r * 0.28f, cy - r * 0.44f)
-            lineTo(cx + r * 0.52f, cy)
-            lineTo(cx - r * 0.28f, cy + r * 0.44f)
-            close()
-        }
-        drawPath(
-            path = tri,
-            brush = Brush.verticalGradient(listOf(accentBright, accentPrimary)),
-        )
+        drawAuroraRibbonEmblem()
     }
+}
+
+@Composable
+fun AuroraPlayWordmark(
+    fontSize: TextUnit = 19.sp,
+    letterSpacing: TextUnit = 0.4.sp,
+    modifier: Modifier = Modifier,
+) {
+    val dotColor = GoldBright
+    val playColor = GoldBright
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(color = Color(0xFFFAF7F0), fontWeight = FontWeight.ExtraBold)) {
+                append("Aurora")
+            }
+            withStyle(SpanStyle(color = dotColor, fontWeight = FontWeight.Black)) {
+                append(" · ")
+            }
+            withStyle(SpanStyle(color = playColor, fontWeight = FontWeight.ExtraBold)) {
+                append("Play")
+            }
+        },
+        fontSize = fontSize,
+        letterSpacing = letterSpacing,
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun Modifier.auroraPureGlass(
+    shape: Shape,
+    strong: Boolean = false,
+    accentRim: Boolean = false,
+): Modifier {
+    val topBase = if (strong) Color(0xB811131C) else Color(0x8810121B)
+    val botBase = if (strong) Color(0xCA090A10) else Color(0xA608090E)
+    val sheenTop = if (strong) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.11f)
+    val rimTop = if (accentRim) GoldBright.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.28f)
+    val rimMid = if (accentRim) GoldBorder else Color.White.copy(alpha = 0.12f)
+    val rimBot = if (accentRim) GoldDeep.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f)
+    return this
+        .clip(shape)
+        .background(Brush.verticalGradient(listOf(topBase, botBase)))
+        .background(
+            Brush.verticalGradient(
+                0.0f to sheenTop,
+                0.45f to Color.White.copy(alpha = 0.02f),
+                1.0f to Color.Transparent,
+            ),
+        )
+        .border(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                0.0f to rimTop,
+                0.45f to rimMid,
+                1.0f to rimBot,
+            ),
+            shape = shape,
+        )
 }
 
 private data class DockTabItem(
@@ -626,8 +741,8 @@ fun AuroraBottomNavBar(
             .background(
                 Brush.verticalGradient(
                     0.0f to Color.Transparent,
-                    0.46f to ObsidianBg.copy(alpha = 0.78f),
-                    1.0f to ObsidianBg.copy(alpha = 0.96f),
+                    0.46f to ObsidianBg.copy(alpha = 0.72f),
+                    1.0f to ObsidianBg.copy(alpha = 0.94f),
                 ),
             )
             .navigationBarsPadding()
@@ -639,22 +754,7 @@ fun AuroraBottomNavBar(
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .height(64.dp)
-                .clip(dockShape)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color(0xF0171722),
-                        1.0f to Color(0xF50B0B11),
-                    ),
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        0.0f to GoldBright.copy(alpha = 0.50f),
-                        0.45f to GoldBorder,
-                        1.0f to GoldDeep.copy(alpha = 0.24f),
-                    ),
-                    shape = dockShape,
-                )
+                .auroraPureGlass(shape = dockShape, strong = true)
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -663,12 +763,12 @@ fun AuroraBottomNavBar(
                 val selected = currentBaseRoute == tab.route
                 val itemShape = RoundedCornerShape(20.dp)
                 val bgColor by animateColorAsState(
-                    targetValue = if (selected) GoldPrimary.copy(alpha = 0.18f) else Color.Transparent,
+                    targetValue = if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent,
                     animationSpec = tween(220),
                     label = "dock_bg_${tab.route}",
                 )
                 val borderColor by animateColorAsState(
-                    targetValue = if (selected) GoldBright.copy(alpha = 0.36f) else Color.Transparent,
+                    targetValue = if (selected) Color.White.copy(alpha = 0.28f) else Color.Transparent,
                     animationSpec = tween(220),
                     label = "dock_border_${tab.route}",
                 )

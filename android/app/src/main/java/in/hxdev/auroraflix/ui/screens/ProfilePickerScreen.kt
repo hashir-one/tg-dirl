@@ -66,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import `in`.hxdev.auroraflix.data.local.UserPreferences
 import `in`.hxdev.auroraflix.data.model.UserProfileDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.ui.components.AuroraPlayWordmark
+import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
 import `in`.hxdev.auroraflix.ui.components.PROFILE_AVATAR_IDS
 import `in`.hxdev.auroraflix.ui.components.ProfileAvatarBadge
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
@@ -132,13 +134,11 @@ fun ProfilePickerScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "AURORAPLAY",
-                    color = GoldBright,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.8.sp,
-                    fontSize = 18.sp,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AuroraVaultMiniCrest(size = 24.dp)
+                    Spacer(Modifier.width(8.dp))
+                    AuroraPlayWordmark(fontSize = 18.sp)
+                }
                 TextButton(onClick = { editMode = !editMode }) {
                     Icon(Icons.Rounded.Edit, null, tint = GoldBright, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))

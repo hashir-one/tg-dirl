@@ -6,32 +6,33 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep Obsidian Studio Plate with Subtle Warm Champagne Sheen -->
+    <!-- Deep Obsidian Studio Backdrop -->
     <path android:pathData="M0,0 h108 v108 h-108 z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="42"
-                android:gradientRadius="66"
+                android:centerY="48"
+                android:gradientRadius="68"
                 android:type="radial">
-                <item android:color="#221C11" android:offset="0.0" />
-                <item android:color="#0C0C11" android:offset="0.52" />
-                <item android:color="#040406" android:offset="1.0" />
+                <item android:color="#192126" android:offset="0.0" />
+                <item android:color="#0C0D14" android:offset="0.52" />
+                <item android:color="#040407" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle Soft Top-Left Rim Catch -->
-    <path android:pathData="M0,0 L72,0 L0,72 Z">
+    <!-- Atmospheric Aurora Borealis Upper Glow -->
+    <path android:pathData="M0,0 h108 v64 h-108 z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="54"
-                android:endY="54"
-                android:startX="0"
-                android:startY="0"
+                android:endX="64"
+                android:endY="64"
+                android:startX="16"
+                android:startY="8"
                 android:type="linear">
-                <item android:color="#16F6DF8A" android:offset="0.0" />
-                <item android:color="#00F6DF8A" android:offset="1.0" />
+                <item android:color="#1E34D399" android:offset="0.0" />
+                <item android:color="#14D4AF37" android:offset="0.55" />
+                <item android:color="#00040407" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

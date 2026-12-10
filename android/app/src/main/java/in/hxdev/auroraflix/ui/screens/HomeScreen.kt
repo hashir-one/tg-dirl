@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +51,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,13 +81,14 @@ import `in`.hxdev.auroraflix.data.model.CatalogHomeDto
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
 import `in`.hxdev.auroraflix.ui.components.AuroraGlossyButton
+import `in`.hxdev.auroraflix.ui.components.AuroraPlayWordmark
 import `in`.hxdev.auroraflix.ui.components.AuroraPosterImage
 import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
 import `in`.hxdev.auroraflix.ui.components.ContinueWatchingCard
 import `in`.hxdev.auroraflix.ui.components.GoldQualityBadge
 import `in`.hxdev.auroraflix.ui.components.PosterCard
 import `in`.hxdev.auroraflix.ui.components.ProfileAvatarBadge
-import `in`.hxdev.auroraflix.ui.theme.GlassBorderSoft
+import `in`.hxdev.auroraflix.ui.components.auroraPureGlass
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
@@ -98,6 +102,7 @@ import `in`.hxdev.auroraflix.util.formatRuntimeSec
 import java.util.Locale
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     apiClient: AuroraApiClient,
@@ -116,22 +121,12 @@ fun HomeScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val topBarSolid by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 72 }
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 56 }
     }
-    val topBarTopColor by animateColorAsState(
-        targetValue = if (topBarSolid) Color(0xF60A0A10) else ObsidianBg.copy(alpha = 0.92f),
+    val topBarGlassAlpha by animateFloatAsState(
+        targetValue = if (topBarSolid) 1f else 0.72f,
         animationSpec = tween(220),
-        label = "home_bar_top",
-    )
-    val topBarBottomColor by animateColorAsState(
-        targetValue = if (topBarSolid) Color(0xEF0B0B12) else Color.Transparent,
-        animationSpec = tween(220),
-        label = "home_bar_bottom",
-    )
-    val hairlineAlpha by animateFloatAsState(
-        targetValue = if (topBarSolid) 1f else 0f,
-        animationSpec = tween(220),
-        label = "home_bar_hairline",
+        label = "home_bar_glass",
     )
 
     fun loadHome() {
@@ -258,6 +253,11 @@ fun HomeScreen(
                     val data = home ?: CatalogHomeDto()
                     val emptyCatalog = data.recentlyAdded.isEmpty() && data.movies.isEmpty() && data.series.isEmpty()
                     val navBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    PullToRefreshBox(
+                        isRefreshing = syncing,
+                        onRefresh = { syncChannel() },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -403,26 +403,30 @@ fun HomeScreen(
                             }
                         }
                     }
+                    }
                 }
             }
 
-            // Floating Glass Top Bar (smoothly morphs into smoked obsidian scrim when scrolled)
-            Column(
+            // Uncrowded Floating Pure Glass Top Bar (Icon A + Aurora · Play + Search & Avatar)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to topBarTopColor,
-                            0.72f to if (topBarSolid) topBarTopColor else ObsidianBg.copy(alpha = 0.52f),
-                            1.0f to topBarBottomColor,
+                            0.0f to ObsidianBg.copy(alpha = 0.72f),
+                            0.72f to ObsidianBg.copy(alpha = 0.25f),
+                            1.0f to Color.Transparent,
                         ),
-                    ),
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .alpha(topBarGlassAlpha)
+                        .auroraPureGlass(shape = RoundedCornerShape(22.dp), strong = topBarSolid)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -430,116 +434,63 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f, fill = false),
                     ) {
-                        AuroraVaultMiniCrest(size = 22.dp)
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = "AURORAPLAY",
-                            color = GoldBright,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 18.sp,
-                            letterSpacing = 1.5.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        home?.let { h ->
-                            Spacer(Modifier.width(8.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xC812121A))
-                                    .border(1.dp, GoldBorder, RoundedCornerShape(50))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.5.dp)
-                                        .clip(CircleShape)
-                                        .background(StatusEmerald),
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "${h.clusterWorkers} Bots",
-                                    color = TextPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
+                        AuroraVaultMiniCrest(size = 26.dp)
+                        Spacer(Modifier.width(8.dp))
+                        AuroraPlayWordmark(fontSize = 18.sp)
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        // Unified Smoked-Glass Action Capsule (Sync + Search)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xC814141E))
-                                .border(1.dp, GoldBorder, RoundedCornerShape(50))
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable { syncChannel() },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (syncing) {
-                                    CircularProgressIndicator(color = GoldBright, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                } else {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Sync Channel", tint = GoldBright, modifier = Modifier.size(19.dp))
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(16.dp)
-                                    .background(GlassBorderSoft),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onOpenSearch("") },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.Search, contentDescription = "Search", tint = TextPrimary, modifier = Modifier.size(19.dp))
-                            }
-                        }
-
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .border(1.5.dp, GoldBright.copy(alpha = 0.65f), CircleShape)
-                                .clickable(onClick = onOpenProfiles)
-                                .padding(2.dp),
+                                .size(38.dp)
+                                .auroraPureGlass(shape = CircleShape, strong = false)
+                                .clickable { onOpenSearch("") },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            ProfileAvatarBadge(
-                                avatarId = prefs.activeProfileAvatar,
-                                isKids = prefs.activeProfileKids,
-                                size = 30.dp,
-                                highlighted = true,
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(19.dp),
                             )
+                        }
+
+                        Box(contentAlignment = Alignment.BottomEnd) {
+                            Box(
+                                modifier = Modifier
+                                    .auroraPureGlass(shape = CircleShape, strong = true, accentRim = true)
+                                    .clickable(onClick = onOpenProfiles)
+                                    .padding(2.5.dp),
+                            ) {
+                                ProfileAvatarBadge(
+                                    avatarId = prefs.activeProfileAvatar,
+                                    isKids = prefs.activeProfileKids,
+                                    size = 32.dp,
+                                    highlighted = true,
+                                )
+                            }
+                            if ((home?.clusterWorkers ?: 0) > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(ObsidianBg)
+                                        .padding(1.5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(StatusEmerald),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .alpha(hairlineAlpha)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color.Transparent, GoldBright.copy(alpha = 0.62f), Color.Transparent),
-                            ),
-                        ),
-                )
             }
         }
     }

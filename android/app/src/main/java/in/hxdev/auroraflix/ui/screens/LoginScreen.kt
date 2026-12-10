@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
 import `in`.hxdev.auroraflix.ui.components.AuroraGlossyButton
+import `in`.hxdev.auroraflix.ui.components.AuroraPlayWordmark
+import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
+import `in`.hxdev.auroraflix.ui.components.auroraPureGlass
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBorderStrong
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
@@ -135,28 +138,14 @@ fun LoginScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(62.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(GoldBright, GoldPrimary)))
-                    .padding(4.dp),
+                    .size(72.dp)
+                    .auroraPureGlass(shape = RoundedCornerShape(22.dp), strong = true, accentRim = true),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = GoldInk,
-                    modifier = Modifier.size(36.dp),
-                )
+                AuroraVaultMiniCrest(size = 50.dp)
             }
             Spacer(Modifier.height(14.dp))
-            Text(
-                text = "AURORAPLAY",
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    letterSpacing = 3.2.sp,
-                    fontWeight = FontWeight.Black,
-                    color = GoldBright,
-                ),
-            )
+            AuroraPlayWordmark(fontSize = 25.sp, letterSpacing = 0.8.sp)
             Spacer(Modifier.height(4.dp))
             Text(
                 text = if (isRegisterMode) "Create your viewer account" else "Sign in to start watching",
