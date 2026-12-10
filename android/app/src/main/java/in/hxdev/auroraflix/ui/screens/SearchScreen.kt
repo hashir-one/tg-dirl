@@ -9,9 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -44,11 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
 import `in`.hxdev.auroraflix.ui.components.PosterCard
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
@@ -111,23 +118,62 @@ fun SearchScreen(
 
     Scaffold(
         containerColor = ObsidianBg,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp),
+            )
+        },
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ObsidianBg)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to ObsidianBg,
+                            1.0f to ObsidianCard.copy(alpha = 0.72f),
+                        ),
+                    )
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (showBackButton) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (showBackButton) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                            }
+                        } else {
+                            AuroraVaultMiniCrest(size = 20.dp)
+                            Spacer(Modifier.width(8.dp))
                         }
-                    } else {
-                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (selectedGenre.isNotBlank()) selectedGenre else "Browse Catalog",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                        )
                     }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ObsidianElevated)
+                            .border(1.dp, GoldBorder, RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (loading) "Loading..." else "$total titles",
+                            color = GoldBright,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
@@ -182,6 +228,13 @@ fun SearchScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, GoldBorder, Color.Transparent))),
+                )
             }
         },
     ) { padding ->
@@ -202,9 +255,15 @@ fun SearchScreen(
                     }
                 }
                 else -> {
+                    val navBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 110.dp),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 14.dp,
+                            bottom = 104.dp + navBottomClearance,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

@@ -16,7 +16,7 @@ import androidx.compose.animation.scaleOut
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.DisposableEffect
@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
                 var hasCheckedProfilesOnLaunch by remember { mutableStateOf(AuroraLaunchSession.splashCompleted) }
                 var showSplashOverlay by remember { mutableStateOf(!AuroraLaunchSession.splashCompleted) }
                 var showAppExitDialog by remember { mutableStateOf(false) }
+                var showSignOutDialog by remember { mutableStateOf(false) }
                 val isInitialLoggedIn = remember(startDest) { startDest == "home" }
 
                 val canPromptAppExit = backStack != null &&
@@ -153,6 +154,9 @@ class MainActivity : ComponentActivity() {
                 BackHandler(enabled = showAppExitDialog) {
                     showAppExitDialog = false
                 }
+                BackHandler(enabled = showSignOutDialog) {
+                    showSignOutDialog = false
+                }
                 BackHandler(enabled = updateUi.dialogVisible && updateUi.status !is AppUpdateState.Downloading) {
                     container.appUpdateManager.dismissDialog(snooze = updateUi.status is AppUpdateState.Available)
                 }
@@ -165,7 +169,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(showSplashOverlay) {
                     if (showSplashOverlay) {
-                        val minShowcaseJob = async { delay(950L) }
+                        val minShowcaseJob = async { delay(1950L) }
                         if (isInitialLoggedIn && !hasCheckedProfilesOnLaunch) {
                             hasCheckedProfilesOnLaunch = true
                             if (syncProfilesAndRoute(container, navController, timeoutMs = 2200L)) {
@@ -198,25 +202,9 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
                         containerColor = ObsidianBg,
-                    bottomBar = {
-                        if (showBottomBar) {
-                            AuroraBottomNavBar(
-                                currentBaseRoute = currentBaseRoute,
-                                activeDownloadCount = activeDownloads,
-                                onSelectTab = { tab ->
-                                    val dest = if (tab == "search") "search?genre=" else tab
-                                    navController.navigate(dest) {
-                                        popUpTo("home") { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                            )
-                        }
-                    },
-                ) { innerPadding ->
-                    Box(modifier = Modifier.fillMaxSize().padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else 0.dp)) {
-                        NavHost(
+                    ) { _ ->
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            NavHost(
                             navController = navController,
                             startDestination = startDest,
                             popEnterTransition = {
@@ -330,12 +318,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onLogout = {
-                                        hasCheckedProfilesOnLaunch = false
-                                        container.authStorage.clearSession()
-                                        container.userPreferences.clearActiveProfile()
-                                        navController.navigate("login") {
-                                            popUpTo(0) { inclusive = true }
-                                        }
+                                        showSignOutDialog = true
                                     },
                                 )
                             }
@@ -386,10 +369,45 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                        }
                     }
+
+                    if (showBottomBar) {
+                        AuroraBottomNavBar(
+                            currentBaseRoute = currentBaseRoute,
+                            activeDownloadCount = activeDownloads,
+                            onSelectTab = { tab ->
+                                val dest = if (tab == "search") "search?genre=" else tab
+                                navController.navigate(dest) {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
                     }
 
                     AuroraSplashOverlay(visible = showSplashOverlay)
+
+                    AuroraExitConfirmDialog(
+                        visible = showSignOutDialog,
+                        eyebrow = "Session",
+                        title = "Sign Out of AuroraPlay?",
+                        subtitle = "You will return to the sign-in screen. Downloaded offline files stay safely stored on this device.",
+                        stayText = "Stay Signed In",
+                        confirmText = "Sign Out",
+                        onDismiss = { showSignOutDialog = false },
+                        onConfirm = {
+                            showSignOutDialog = false
+                            hasCheckedProfilesOnLaunch = false
+                            container.authStorage.clearSession()
+                            container.userPreferences.clearActiveProfile()
+                            navController.navigate("login") {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        },
+                    )
 
                     AuroraExitConfirmDialog(
                         visible = showAppExitDialog,

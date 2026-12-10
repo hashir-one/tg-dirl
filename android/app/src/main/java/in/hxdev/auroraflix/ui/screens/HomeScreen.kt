@@ -1,5 +1,8 @@
 package `in`.hxdev.auroraflix.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,9 +12,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -57,6 +64,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,10 +79,12 @@ import `in`.hxdev.auroraflix.data.model.CatalogTitleDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
 import `in`.hxdev.auroraflix.ui.components.AuroraGlossyButton
 import `in`.hxdev.auroraflix.ui.components.AuroraPosterImage
+import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
 import `in`.hxdev.auroraflix.ui.components.ContinueWatchingCard
 import `in`.hxdev.auroraflix.ui.components.GoldQualityBadge
 import `in`.hxdev.auroraflix.ui.components.PosterCard
 import `in`.hxdev.auroraflix.ui.components.ProfileAvatarBadge
+import `in`.hxdev.auroraflix.ui.theme.GlassBorderSoft
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
@@ -108,6 +118,21 @@ fun HomeScreen(
     val topBarSolid by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 72 }
     }
+    val topBarTopColor by animateColorAsState(
+        targetValue = if (topBarSolid) Color(0xF60A0A10) else ObsidianBg.copy(alpha = 0.92f),
+        animationSpec = tween(220),
+        label = "home_bar_top",
+    )
+    val topBarBottomColor by animateColorAsState(
+        targetValue = if (topBarSolid) Color(0xEF0B0B12) else Color.Transparent,
+        animationSpec = tween(220),
+        label = "home_bar_bottom",
+    )
+    val hairlineAlpha by animateFloatAsState(
+        targetValue = if (topBarSolid) 1f else 0f,
+        animationSpec = tween(220),
+        label = "home_bar_hairline",
+    )
 
     fun loadHome() {
         scope.launch {
@@ -191,7 +216,12 @@ fun HomeScreen(
 
     Scaffold(
         containerColor = ObsidianBg,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp),
+            )
+        },
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -227,10 +257,11 @@ fun HomeScreen(
                 else -> {
                     val data = home ?: CatalogHomeDto()
                     val emptyCatalog = data.recentlyAdded.isEmpty() && data.movies.isEmpty() && data.series.isEmpty()
+                    val navBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 100.dp),
+                        contentPadding = PaddingValues(bottom = 104.dp + navBottomClearance),
                     ) {
                         item {
                             if (data.featured != null) {
@@ -375,20 +406,16 @@ fun HomeScreen(
                 }
             }
 
-            // Floating Glass Top Bar (becomes solid obsidian scrim when scrolled so Hero CTAs never bleed through)
+            // Floating Glass Top Bar (smoothly morphs into smoked obsidian scrim when scrolled)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        if (topBarSolid) {
-                            Brush.verticalGradient(listOf(ObsidianBg.copy(alpha = 0.98f), ObsidianBg.copy(alpha = 0.94f)))
-                        } else {
-                            Brush.verticalGradient(
-                                0.0f to ObsidianBg.copy(alpha = 0.94f),
-                                0.72f to ObsidianBg.copy(alpha = 0.56f),
-                                1.0f to Color.Transparent,
-                            )
-                        }
+                        Brush.verticalGradient(
+                            0.0f to topBarTopColor,
+                            0.72f to if (topBarSolid) topBarTopColor else ObsidianBg.copy(alpha = 0.52f),
+                            1.0f to topBarBottomColor,
+                        ),
                     ),
             ) {
                 Row(
@@ -399,68 +426,120 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "AURORAPLAY",
-                        color = GoldBright,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 19.sp,
-                        letterSpacing = 1.6.sp,
-                    )
-                    home?.let { h ->
-                        Spacer(Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
+                        AuroraVaultMiniCrest(size = 22.dp)
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = "AURORAPLAY",
+                            color = GoldBright,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 18.sp,
+                            letterSpacing = 1.5.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        home?.let { h ->
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xC812121A))
+                                    .border(1.dp, GoldBorder, RoundedCornerShape(50))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .clip(CircleShape)
+                                        .background(StatusEmerald),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "${h.clusterWorkers} Bots",
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // Unified Smoked-Glass Action Capsule (Sync + Search)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0xB3121218))
+                                .background(Color(0xC814141E))
                                 .border(1.dp, GoldBorder, RoundedCornerShape(50))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(StatusEmerald),
+                                    .clickable { syncChannel() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (syncing) {
+                                    CircularProgressIndicator(color = GoldBright, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                } else {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Sync Channel", tint = GoldBright, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(16.dp)
+                                    .background(GlassBorderSoft),
                             )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "${h.clusterWorkers} Bots",
-                                color = TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onOpenSearch("") },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Search", tint = TextPrimary, modifier = Modifier.size(19.dp))
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .border(1.5.dp, GoldBright.copy(alpha = 0.65f), CircleShape)
+                                .clickable(onClick = onOpenProfiles)
+                                .padding(2.dp),
+                        ) {
+                            ProfileAvatarBadge(
+                                avatarId = prefs.activeProfileAvatar,
+                                isKids = prefs.activeProfileKids,
+                                size = 30.dp,
+                                highlighted = true,
                             )
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { syncChannel() }) {
-                        if (syncing) {
-                            CircularProgressIndicator(color = GoldBright, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Sync Channel", tint = GoldBright)
-                        }
-                    }
-                    IconButton(onClick = { onOpenSearch("") }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = TextPrimary)
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .clickable(onClick = onOpenProfiles),
-                    ) {
-                        ProfileAvatarBadge(
-                            avatarId = prefs.activeProfileAvatar,
-                            isKids = prefs.activeProfileKids,
-                            size = 30.dp,
-                            highlighted = true,
-                        )
-                    }
-                }
-                }
-                if (topBarSolid) {
-                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(GoldBorder.copy(alpha = 0.45f)))
-                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .alpha(hairlineAlpha)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, GoldBright.copy(alpha = 0.62f), Color.Transparent),
+                            ),
+                        ),
+                )
             }
         }
     }
