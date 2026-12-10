@@ -330,7 +330,7 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 		styling.Plain("\n\n"),
 		styling.Bold("Commands & Features"),
 		styling.Plain("\n• "), styling.Bold("Type any movie name"), styling.Plain(" or "), styling.BotCommand("/search"), styling.Plain(" — Find movies/series in DB & get Watch/Download links"),
-		styling.Plain("\n• "), styling.BotCommand("/app"), styling.Plain(" — Download AuroraFlix Android app (APK)"),
+		styling.Plain("\n• "), styling.BotCommand("/app"), styling.Plain(" — Download AuroraPlay Android app (APK)"),
 		styling.Plain("\n• "), styling.BotCommand("/ping"), styling.Plain(" — Latency & worker health"),
 		styling.Plain("\n• "), styling.BotCommand("/filestats"), styling.Plain(" — File & transfer summary"),
 		styling.Plain("\n• "), styling.BotCommand("/link"), styling.Plain(" — Reply to media ("), styling.Code("/link 5"), styling.Plain(" up to 25)"),
@@ -351,7 +351,7 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 			styling.BotCommand("/broadcast"),
 		)
 	}
-	opts = append(opts, styling.Plain("\n\n📤 "), styling.Bold("Auto-Add to App: "), styling.Plain("Send or forward any file, video, or audio to generate links — video titles are automatically added to the AuroraFlix App!"))
+	opts = append(opts, styling.Plain("\n\n📤 "), styling.Bold("Auto-Add to App: "), styling.Plain("Send or forward any file, video, or audio to generate links — video titles are automatically added to the AuroraPlay App!"))
 	return opts
 }
 
@@ -603,7 +603,7 @@ func (h *Handler) handleSyncCommand(ctx context.Context, senderID int64, text st
 	if full {
 		modeLabel = "full"
 	}
-	_, _ = h.replySender(e, u).Textf(ctx, "🔄 Running %s LOG_CHANNEL sync for AuroraFlix catalog...", modeLabel)
+	_, _ = h.replySender(e, u).Textf(ctx, "🔄 Running %s LOG_CHANNEL sync for AuroraPlay catalog...", modeLabel)
 
 	sCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -621,7 +621,7 @@ func (h *Handler) handleSyncCommand(ctx context.Context, senderID int64, text st
 	fmt.Fprintf(&card, "📌 Highest Msg ID: %d", sum.MaxMsgID)
 
 	_, err = h.replySender(e, u).NoWebpage().StyledText(ctx,
-		styling.Bold("✅ AuroraFlix Catalog Synced"),
+		styling.Bold("✅ AuroraPlay Catalog Synced"),
 		styling.Plain("\n\n"),
 		styling.Blockquote(card.String(), false),
 	)
@@ -1067,7 +1067,7 @@ func (h *Handler) buildMediaReply(res *generatedLink) ([]styling.StyledTextOptio
 	}
 	textOpts = append(textOpts,
 		styling.Plain("\n\n✨ "),
-		styling.Italic("Auto-Index: Movie & series files sent here are automatically added to the AuroraFlix App! Type any movie name to search."),
+		styling.Italic("Auto-Index: Movie & series files sent here are automatically added to the AuroraPlay App! Type any movie name to search."),
 	)
 
 	baseURL := h.cfg.GetBaseURL()
@@ -1108,7 +1108,7 @@ func (h *Handler) buildMediaReply(res *generatedLink) ([]styling.StyledTextOptio
 		}
 	}
 	rows = append(rows, markup.InlineButtonRow(
-		markup.Callback("📲 Download AuroraFlix App", []byte(callbackAppDownload), markup.StyleBgPrimary()),
+		markup.Callback("📲 Download AuroraPlay App", []byte(callbackAppDownload), markup.StyleBgPrimary()),
 	))
 
 	return textOpts, markup.InlineKeyboard(rows...)

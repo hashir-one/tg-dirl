@@ -150,7 +150,7 @@ fun LoginScreen(
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "AURORAFLIX",
+                text = "AURORAPLAY",
                 style = MaterialTheme.typography.headlineSmall.copy(
                     letterSpacing = 3.2.sp,
                     fontWeight = FontWeight.Black,
@@ -334,7 +334,7 @@ fun LoginScreen(
                 text = if (isRegisterMode) {
                     "Already have an account? Sign In"
                 } else {
-                    "New to AuroraFlix? Create an account"
+                    "New to AuroraPlay? Create an account"
                 },
                 color = GoldBright,
                 fontSize = 13.sp,

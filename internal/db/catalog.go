@@ -1145,7 +1145,7 @@ ORDER BY s.season ASC, s.episode ASC, s.msg_id ASC`, titleID, normalizedName)
 	return out, rows.Err()
 }
 
-// ListSimilarTitles finds playable titles in AuroraFlix matching TMDB recommendation IDs or overlapping genres.
+// ListSimilarTitles finds playable titles in AuroraPlay matching TMDB recommendation IDs or overlapping genres.
 func (s *Store) ListSimilarTitles(ctx context.Context, excludeTitleID int64, genres string, recTMDBIDs []int64, userKey string, limit int) ([]CatalogTitle, error) {
 	if s == nil || s.pool == nil {
 		return []CatalogTitle{}, nil
@@ -1290,7 +1290,7 @@ func (s *Store) SetAppUserDisabled(ctx context.Context, username string, disable
 	return tag.RowsAffected() > 0, nil
 }
 
-// CatalogPublicStats holds privacy-safe aggregate counts for the AuroraFlix landing page.
+// CatalogPublicStats holds privacy-safe aggregate counts for the AuroraPlay landing page.
 type CatalogPublicStats struct {
 	Movies       int64 `json:"movies"`
 	Series       int64 `json:"series"`

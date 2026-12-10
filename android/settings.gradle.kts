@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AuroraFlix"
+rootProject.name = "AuroraPlay"
 include(":app")

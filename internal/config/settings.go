@@ -462,7 +462,7 @@ func (c *Config) effectiveAppVersionLocked() string {
 func (c *Config) effectiveAppAPKFileNameLocked() string {
 	n := strings.TrimSpace(c.AppAPKFileName)
 	if n == "" {
-		return "AuroraFlix.apk"
+		return "AuroraPlay.apk"
 	}
 	return n
 }
@@ -678,7 +678,7 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	if p.AppAPKFileName != nil {
 		fn := strings.TrimSpace(*p.AppAPKFileName)
 		if fn == "" {
-			fn = "AuroraFlix.apk"
+			fn = "AuroraPlay.apk"
 		}
 		if len(fn) > 120 {
 			fn = fn[:120]
@@ -1073,7 +1073,7 @@ func (c *Config) IsAdminStealth() bool {
 	return c.AdminStealth
 }
 
-// AppReleaseInfo describes the currently published AuroraFlix Android APK metadata.
+// AppReleaseInfo describes the currently published AuroraPlay Android APK metadata.
 type AppReleaseInfo struct {
 	Version      string `json:"version"`
 	MsgID        int    `json:"msg_id"`

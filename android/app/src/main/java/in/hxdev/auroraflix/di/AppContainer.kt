@@ -8,6 +8,7 @@ import `in`.hxdev.auroraflix.data.download.OfflineDownloadManager
 import `in`.hxdev.auroraflix.data.local.AuthStorage
 import `in`.hxdev.auroraflix.data.local.UserPreferences
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.data.update.AppUpdateManager
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,6 +33,12 @@ class AppContainer(context: Context) {
     val downloadManager = OfflineDownloadManager(
         context = appContext,
         streamClient = apiClient.streamClient,
+        userPreferences = userPreferences,
+    )
+
+    val appUpdateManager = AppUpdateManager(
+        appContext = appContext,
+        apiClient = apiClient,
         userPreferences = userPreferences,
     )
 

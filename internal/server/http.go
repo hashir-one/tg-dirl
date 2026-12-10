@@ -131,8 +131,10 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /meta/{token}", s.handleMetalink)
 	mux.HandleFunc("GET /meta/{token}/{filename}", s.handleMetalink)
 	mux.HandleFunc("GET /sso/{token}", s.handleDynamicAdminSSO)
+	mux.HandleFunc("GET /download/auroraplay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /download/auroraflix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /download/app", s.handleAppAPKDownload)
+	mux.HandleFunc("GET /app/AuroraPlay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
 
@@ -165,7 +167,7 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
 	s.adminMux = adminMux
 
-	// AuroraFlix native Android catalog & sync endpoints
+	// AuroraPlay native Android catalog & sync endpoints
 	mux.HandleFunc("GET /api/app/info", s.handleAppInfo)
 	mux.HandleFunc("POST /api/app/register", s.handleAppRegister)
 	mux.HandleFunc("POST /api/app/login", s.handleAppLogin)
@@ -297,7 +299,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		rel, hasAPK, _ := s.inspectAPKAvailability()
 		var apkDLURL, apkSizeTxt string
 		if hasAPK {
-			apkDLURL = "/download/auroraflix.apk"
+			apkDLURL = "/download/auroraplay.apk"
 			if rel.Size > 0 {
 				apkSizeTxt = fmt.Sprintf("%.1f MB", float64(rel.Size)/(1024*1024))
 			}

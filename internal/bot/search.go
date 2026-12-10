@@ -60,7 +60,7 @@ func (h *Handler) replySearchHelp(ctx context.Context, e tg.Entities, u *tg.Upda
 		styling.Code("/search Dune"),
 		styling.Plain(") — I'll list all matching titles so you can tap one to get Download & Watch Online links.\n\n📤 "),
 		styling.Bold("Auto-Add to App: "),
-		styling.Plain("Send or forward any movie/series file here — your links generate instantly and new titles are automatically added to the AuroraFlix App."),
+		styling.Plain("Send or forward any movie/series file here — your links generate instantly and new titles are automatically added to the AuroraPlay App."),
 	)
 	return err
 }
@@ -80,7 +80,7 @@ func (h *Handler) replyOnboardingHelp(ctx context.Context, e tg.Entities, u *tg.
 		styling.Plain("Send or forward any file, video, or audio (up to "),
 		styling.Bold("4 GB"),
 		styling.Plain(") — links generate immediately and video titles are "),
-		styling.Bold("automatically added to the AuroraFlix App"),
+		styling.Bold("automatically added to the AuroraPlay App"),
 		styling.Plain("."),
 	)
 	return err
@@ -352,7 +352,7 @@ func (h *Handler) buildCatalogListReply(displayQuery, qKey string, items []db.Ca
 		styling.Plain("\n\n👇 "),
 		styling.Bold("Tap any movie/series button below"),
 		styling.Plain(" to get Download & Watch Online links.\n\n💡 "),
-		styling.Italic("Missing a movie? Send or forward the file here to get instant links & automatically add it to the AuroraFlix App."),
+		styling.Italic("Missing a movie? Send or forward the file here to get instant links & automatically add it to the AuroraPlay App."),
 	}
 
 	var rows []tg.KeyboardInlineButtonRow
@@ -516,7 +516,7 @@ func (h *Handler) buildCatalogHitReply(senderID int64, detail *db.CatalogTitleDe
 	}
 	textOpts = append(textOpts,
 		styling.Plain("\n\n💡 "),
-		styling.Italic("Send or forward any movie/series file here — I'll generate instant links and automatically add it to the AuroraFlix App."),
+		styling.Italic("Send or forward any movie/series file here — I'll generate instant links and automatically add it to the AuroraPlay App."),
 	)
 
 	var rows []tg.KeyboardInlineButtonRow
@@ -583,7 +583,7 @@ func (h *Handler) buildCatalogMissReply(query string) ([]styling.StyledTextOptio
 		styling.Plain(" in the library yet.\n\n📤 "),
 		styling.Bold("Auto-Add Any Movie Yourself:"),
 		styling.Plain("\nSend or forward the movie/series file right here — I will reply with high-speed Download & Watch Online links immediately and "),
-		styling.Bold("automatically add it to the AuroraFlix App"),
+		styling.Bold("automatically add it to the AuroraPlay App"),
 		styling.Plain(" for everyone!"),
 	}
 	return textOpts, h.appActionKeyboard()
@@ -591,7 +591,7 @@ func (h *Handler) buildCatalogMissReply(query string) ([]styling.StyledTextOptio
 
 func (h *Handler) appActionRow() tg.KeyboardInlineButtonRow {
 	row := []tg.KeyboardInlineButton{
-		markup.Callback("📲 Download AuroraFlix App", []byte(callbackAppDownload), markup.StyleBgPrimary()),
+		markup.Callback("📲 Download AuroraPlay App", []byte(callbackAppDownload), markup.StyleBgPrimary()),
 	}
 	if h.cfg != nil {
 		baseURL := strings.TrimRight(strings.TrimSpace(h.cfg.GetBaseURL()), "/")

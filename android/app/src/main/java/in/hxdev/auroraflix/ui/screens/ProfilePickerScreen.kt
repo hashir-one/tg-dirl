@@ -133,7 +133,7 @@ fun ProfilePickerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "AURORAFLIX",
+                    text = "AURORAPLAY",
                     color = GoldBright,
                     fontWeight = FontWeight.Black,
                     letterSpacing = 1.8.sp,

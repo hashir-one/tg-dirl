@@ -82,7 +82,7 @@ func TestBuildMediaReplyAndCopyLengthGuard(t *testing.T) {
 	if !isCB || string(appBtn.Data) != callbackAppDownload {
 		t.Fatalf("expected 4th row Download App callback %q, got %#v", callbackAppDownload, ikb.Rows[3].Buttons[0].Type)
 	}
-	if !strings.Contains(body, "automatically added to the AuroraFlix App") {
+	if !strings.Contains(body, "automatically added to the AuroraPlay App") {
 		t.Fatalf("expected auto-index instruction text in media reply:\n%s", body)
 	}
 
@@ -190,12 +190,12 @@ func TestDynamicAdminSSOReplyAndAppReleaseCard(t *testing.T) {
 	// Verify /app download card formatting + direct HTTPS button.
 	appOpts, appKB := h.buildAppDownloadReply(cfg.GetAppReleaseInfo())
 	appBody, _ := renderStyledTextForTest(t, appOpts)
-	if !strings.Contains(appBody, "AuroraFlix Android App (v1.0.5)") || !strings.Contains(appBody, "SHA-256: abcdef0123456789...") {
+	if !strings.Contains(appBody, "AuroraPlay Android App (v1.0.5)") || !strings.Contains(appBody, "SHA-256: abcdef0123456789...") {
 		t.Fatalf("unexpected /app download card:\n%s", appBody)
 	}
 	appIkb := appKB.(*tg.ReplyInlineMarkup)
 	urlBtn := appIkb.Rows[0].Buttons[0].Type.(*tg.InlineButtonTypeURL)
-	if urlBtn.URL != "https://oracle.hxdev.in/download/auroraflix.apk" {
+	if urlBtn.URL != "https://oracle.hxdev.in/download/auroraplay.apk" {
 		t.Fatalf("unexpected APK download URL button: %q", urlBtn.URL)
 	}
 }
@@ -250,7 +250,7 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 
 	cfg := &config.Config{
 		BaseURL:           "https://oracle.hxdev.in",
-		BrandName:         "AuroraFlix",
+		BrandName:         "AuroraPlay",
 		EnableWatchPlayer: true,
 		LinkTTL:           24 * time.Hour,
 	}
@@ -272,7 +272,7 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 	if strings.Contains(listBody, "https://oracle.hxdev.in/dl/") {
 		t.Fatalf("expected list reply not to pre-dump direct download links before movie selection:\n%s", listBody)
 	}
-	if !strings.Contains(listBody, "Tap any movie/series button below") || !strings.Contains(listBody, "automatically add it to the AuroraFlix App") {
+	if !strings.Contains(listBody, "Tap any movie/series button below") || !strings.Contains(listBody, "automatically add it to the AuroraPlay App") {
 		t.Fatalf("expected selection + auto-add prompt in list reply:\n%s", listBody)
 	}
 	listIkb := listKB.(*tg.ReplyInlineMarkup)
@@ -314,7 +314,7 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 		"Iron Man (2008)",
 		"https://oracle.hxdev.in/dl/",
 		"Open Web Player",
-		"automatically add it to the AuroraFlix App",
+		"automatically add it to the AuroraPlay App",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected %q in catalog hit reply:\n%s", want, body)
@@ -338,7 +338,7 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 	if vErr != nil || chID != 2425607950 || msgID != 88 {
 		t.Fatalf("expected archive target (2425607950, 88), got (%d, %d) err=%v", chID, msgID, vErr)
 	}
-	if arg := stripCommandArg("/search@AuroraFlixBot Iron Man 2008"); arg != "Iron Man 2008" {
+	if arg := stripCommandArg("/search@AuroraPlayBot Iron Man 2008"); arg != "Iron Man 2008" {
 		t.Fatalf("stripCommandArg mismatch: %q", arg)
 	}
 
@@ -370,7 +370,7 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 	// Zero-match fallback tells user to send file to auto-add to app + shows Download App CTA.
 	missOpts, missKB := h.buildCatalogMissReply("Unknown Movie")
 	missBody, _ := renderStyledTextForTest(t, missOpts)
-	if !strings.Contains(missBody, "Unknown Movie") || !strings.Contains(missBody, "automatically add it to the AuroraFlix App") {
+	if !strings.Contains(missBody, "Unknown Movie") || !strings.Contains(missBody, "automatically add it to the AuroraPlay App") {
 		t.Fatalf("unexpected zero-match fallback reply:\n%s", missBody)
 	}
 	missIkb := missKB.(*tg.ReplyInlineMarkup)

@@ -598,7 +598,7 @@ fun AuroraBottomNavBar(
         NavigationBarItem(
             selected = currentBaseRoute == "profile",
             onClick = { onSelectTab("profile") },
-            icon = { Icon(Icons.Rounded.Person, contentDescription = "My AuroraFlix") },
+            icon = { Icon(Icons.Rounded.Person, contentDescription = "My AuroraPlay") },
             label = { Text("My Profile", fontSize = 11.sp, maxLines = 1) },
             colors = colors,
         )

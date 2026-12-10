@@ -55,10 +55,10 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		StatusText:     "Cluster Online",
 		IsOnline:       true,
 		ServerOrigin:   "https://oracle.hxdev.in",
-		BotUsername:    "AuroraFlixBot",
-		TelegramBotURL: "https://t.me/AuroraFlixBot?start=app",
+		BotUsername:    "AuroraPlayBot",
+		TelegramBotURL: "https://t.me/AuroraPlayBot?start=app",
 		AppVersion:     "1.0.0",
-		APKDownloadURL: "/download/auroraflix.apk",
+		APKDownloadURL: "/download/auroraplay.apk",
 		APKSizeText:    "27.2 MB",
 		APKSHA256:      "abc123def4567890fedcba",
 		ReleaseNotes:   `Glossy Gold <img onerror=alert(1)> release`,
@@ -91,9 +91,9 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 	}
 	collapsed := strings.Join(strings.Fields(rendered), " ")
 	for _, want := range []string{
-		"Download AuroraFlix APK",
+		"Download AuroraPlay APK",
 		"v1.0.0 &bull; 27.2 MB",
-		"https://t.me/AuroraFlixBot?start=app",
+		"https://t.me/AuroraPlayBot?start=app",
 		"14,820",
 		"3,140",
 		"550,258",
@@ -106,8 +106,8 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		`data-theme="light"`,
 		`id="bot-guide"`,
 		"Type Any Movie Name",
-		"automatically added to the AuroraFlix App",
-		"Open @AuroraFlixBot",
+		"automatically added to the AuroraPlay App",
+		"Open @AuroraPlayBot",
 	} {
 		if !strings.Contains(rendered, want) && !strings.Contains(collapsed, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)

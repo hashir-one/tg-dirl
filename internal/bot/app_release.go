@@ -70,7 +70,7 @@ func (h *Handler) buildDynamicAdminReply(senderID int64) ([]styling.StyledTextOp
 }
 
 func (h *Handler) buildAppDownloadReply(rel config.AppReleaseInfo) ([]styling.StyledTextOption, tg.ReplyMarkupClass) {
-	brand := "AuroraFlix"
+	brand := "AuroraPlay"
 	if h.cfg != nil {
 		b := strings.TrimSpace(h.cfg.GetBrandName())
 		if b != "" && !strings.EqualFold(b, "tg-dirl") {
@@ -115,7 +115,7 @@ func (h *Handler) buildAppDownloadReply(rel config.AppReleaseInfo) ([]styling.St
 	var rows []tg.KeyboardInlineButtonRow
 	var row []tg.KeyboardInlineButton
 	if strings.HasPrefix(baseURL, "https://") {
-		row = append(row, markup.URL("⬇️ Direct HTTPS APK", baseURL+"/download/auroraflix.apk", markup.StyleBgSuccess()))
+		row = append(row, markup.URL("⬇️ Direct HTTPS APK", baseURL+"/download/auroraplay.apk", markup.StyleBgSuccess()))
 		row = append(row, markup.URL("🌐 Open Website", baseURL))
 	} else if strings.HasPrefix(rel.URL, "https://") {
 		row = append(row, markup.URL("⬇️ Download APK", rel.URL, markup.StyleBgSuccess()))
@@ -145,7 +145,7 @@ func (h *Handler) onBotCallbackQuery(ctx context.Context, e tg.Entities, u *tg.U
 		h.answerCallback(ctx, u.QueryID, "⏳ Please wait a few seconds before trying again.")
 		return nil
 	}
-	h.answerCallback(ctx, u.QueryID, "📲 Preparing AuroraFlix APK...")
+	h.answerCallback(ctx, u.QueryID, "📲 Preparing AuroraPlay APK...")
 
 	targetPeer, err := resolveInputPeer(u.Peer, e)
 	if err != nil {
@@ -208,7 +208,14 @@ func (h *Handler) sendAppAPK(ctx context.Context, senderID int64, targetPeer tg.
 	rel := h.cfg.GetAppReleaseInfo()
 	localPath := ""
 	if dir := strings.TrimSpace(h.cfg.GetDataDir()); dir != "" {
-		localPath = filepath.Join(dir, "auroraflix.apk")
+		primary := filepath.Join(dir, "auroraplay.apk")
+		localPath = primary
+		if fi, statErr := os.Stat(primary); statErr != nil || fi.IsDir() || fi.Size() == 0 {
+			legacy := filepath.Join(dir, "auroraflix.apk")
+			if fi2, statErr2 := os.Stat(legacy); statErr2 == nil && !fi2.IsDir() && fi2.Size() > 0 {
+				localPath = legacy
+			}
+		}
 	}
 	var diskSize int64
 	hasDisk := false
@@ -225,9 +232,9 @@ func (h *Handler) sendAppAPK(ctx context.Context, senderID int64, targetPeer tg.
 	// If APK exists only on server disk so far, upload once to LOG_CHANNEL for instant future deliveries.
 	if rel.MsgID <= 0 && hasDisk {
 		if replyU != nil {
-			_, _ = h.replySender(e, replyU).Text(ctx, "📲 Preparing AuroraFlix APK (caching to Telegram for instant delivery)...")
+			_, _ = h.replySender(e, replyU).Text(ctx, "📲 Preparing AuroraPlay APK (caching to Telegram for instant delivery)...")
 		}
-		dlName := fmt.Sprintf("AuroraFlix-v%s.apk", rel.Version)
+		dlName := fmt.Sprintf("AuroraPlay-v%s.apk", rel.Version)
 		newMsgID, pubErr := h.PublishAPKFromDisk(ctx, localPath, dlName, rel.Version, diskSize)
 		if pubErr != nil {
 			h.log.Warn("Lazy disk->LOG_CHANNEL APK sync failed", zap.Error(pubErr))
@@ -326,7 +333,7 @@ func (h *Handler) sendAppAPK(ctx context.Context, senderID int64, targetPeer tg.
 
 	// Not configured yet: inform user cleanly.
 	notReadyOpts := []styling.StyledTextOption{
-		styling.Bold("📱 AuroraFlix Android App"),
+		styling.Bold("📱 AuroraPlay Android App"),
 		styling.Plain("\n\nThe APK release is not uploaded yet. Check "),
 		styling.Code(baseURL),
 		styling.Plain(" or ask the owner to publish it via "),
@@ -351,7 +358,7 @@ func (h *Handler) PublishAPKFromDisk(ctx context.Context, localPath, fileName, v
 			return 0, err
 		}
 		if strings.TrimSpace(fileName) == "" {
-			fileName = "AuroraFlix.apk"
+			fileName = "AuroraPlay.apk"
 		}
 		upCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
@@ -362,9 +369,9 @@ func (h *Handler) PublishAPKFromDisk(ctx context.Context, localPath, fileName, v
 			return 0, fmt.Errorf("upload apk to telegram: %w", err)
 		}
 
-		caption := fmt.Sprintf("AuroraFlix Android App v%s (%s)", version, formatBytes(size))
+		caption := fmt.Sprintf("AuroraPlay Android App v%s (%s)", version, formatBytes(size))
 		if strings.TrimSpace(version) == "" {
-			caption = fmt.Sprintf("AuroraFlix Android App (%s)", formatBytes(size))
+			caption = fmt.Sprintf("AuroraPlay Android App (%s)", formatBytes(size))
 		}
 		logPeer := &tg.InputPeerChannel{ChannelID: logCh.ChannelID, AccessHash: logCh.AccessHash}
 		upd, err := message.NewSender(primary.API).To(logPeer).Media(
@@ -534,13 +541,13 @@ func (h *Handler) handleSetAppCommand(ctx context.Context, senderID int64, text 
 	fmt.Fprintf(&card, "📌 LOG_CHANNEL Msg ID: %d", logMsgID)
 
 	_, err = h.replySender(e, u).NoWebpage().StyledText(ctx,
-		styling.Bold("✅ AuroraFlix App Release Published"),
+		styling.Bold("✅ AuroraPlay App Release Published"),
 		styling.Plain("\n\n"),
 		styling.Blockquote(card.String(), false),
 		styling.Plain("\n\nUsers can now download it immediately using "),
 		styling.BotCommand("/app"),
 		styling.Plain(" or from the website "),
-		styling.Code(strings.TrimRight(h.cfg.GetBaseURL(), "/")+"/download/auroraflix.apk"),
+		styling.Code(strings.TrimRight(h.cfg.GetBaseURL(), "/")+"/download/auroraplay.apk"),
 		styling.Plain("."),
 	)
 	return err

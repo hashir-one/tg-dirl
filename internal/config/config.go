@@ -47,14 +47,14 @@ type Config struct {
 	AdminPath              string
 	AdminStealth           bool
 
-	// AuroraFlix catalog & mobile app configuration
+	// AuroraPlay catalog & mobile app configuration
 	TMDBAPIKey             string
 	AppAccessKey           string
 	EnableAppSignup        bool
 	DuplicateEditionPolicy string // "keep_best" (default) or "keep_all_versions"
 	AutoDeleteDuplicates   bool
 
-	// AuroraFlix Android app release & APK delivery configuration
+	// AuroraPlay Android app release & APK delivery configuration
 	AppVersion      string
 	AppAPKMsgID     int
 	AppAPKURL       string
@@ -163,7 +163,7 @@ func Load(envFile string) (*Config, error) {
 		AppVersion:                 getEnvDefault("APP_VERSION", "1.0.0"),
 		AppAPKMsgID:                getEnvInt("APP_APK_MSG_ID", 0),
 		AppAPKURL:                  strings.TrimSpace(os.Getenv("APP_APK_URL")),
-		AppAPKFileName:             getEnvDefault("APP_APK_FILENAME", "AuroraFlix.apk"),
+		AppAPKFileName:             getEnvDefault("APP_APK_FILENAME", "AuroraPlay.apk"),
 		AppReleaseNotes:            strings.TrimSpace(os.Getenv("APP_RELEASE_NOTES")),
 		TGFilePoolSize:             getEnvInt("TG_FILE_POOL_SIZE", 4),
 		StreamPrefetchChunks:       getEnvInt("STREAM_PREFETCH_CHUNKS", 4),

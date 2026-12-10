@@ -49,7 +49,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	rel, hasAPK, _ := s.inspectAPKAvailability()
 	apkDLURL := ""
 	if hasAPK {
-		apkDLURL = baseURL + "/download/auroraflix.apk"
+		apkDLURL = baseURL + "/download/auroraplay.apk"
 	}
 
 	rendered := web.RenderWatchHTML(web.WatchViewData{

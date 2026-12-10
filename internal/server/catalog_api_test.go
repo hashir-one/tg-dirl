@@ -337,7 +337,7 @@ func TestAppCatalogEndpointsAndAuth(t *testing.T) {
 	cfg := &config.Config{
 		Port:            "0",
 		BaseURL:         "https://oracle.hxdev.in",
-		BrandName:       "AuroraFlix",
+		BrandName:       "AuroraPlay",
 		AdminUser:       "admin",
 		AdminPassword:   "secret-password",
 		AppAccessKey:    "pin-2026",

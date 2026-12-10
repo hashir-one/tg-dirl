@@ -49,7 +49,7 @@ type PublicIndexItem struct {
 	TimeAgo      string  `json:"time_ago"`
 }
 
-// HomeViewData holds sanitized values rendered into GET / on AuroraFlix.
+// HomeViewData holds sanitized values rendered into GET / on AuroraPlay.
 type HomeViewData struct {
 	BrandName       string
 	StatusText      string
@@ -97,11 +97,11 @@ func FormatRelativeTime(t, now time.Time) string {
 	return fmt.Sprintf("%dd ago", days)
 }
 
-// RenderHomeHTML renders the smoked-glass Obsidian & Gold AuroraFlix homepage.
+// RenderHomeHTML renders the smoked-glass Obsidian & Gold AuroraPlay homepage.
 func RenderHomeHTML(d HomeViewData) string {
 	displayBrand := strings.TrimSpace(d.BrandName)
 	if displayBrand == "" || strings.EqualFold(displayBrand, "tg-dirl") {
-		displayBrand = "AuroraFlix"
+		displayBrand = "AuroraPlay"
 	}
 	safeBrand := html.EscapeString(displayBrand)
 	safeStatus := html.EscapeString(d.StatusText)
@@ -156,14 +156,14 @@ func RenderHomeHTML(d HomeViewData) string {
 		if strings.TrimSpace(d.APKSizeText) != "" {
 			metaSpan = `<span class="btn-dl-meta">v` + safeVer + ` &bull; ` + html.EscapeString(d.APKSizeText) + `</span>`
 		}
-		heroDLBtn = `<a class="btn-dl-hero" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraFlix APK</span>` + metaSpan + `</a>`
-		modalDLBtn = `<a class="btn-dl-hero" style="justify-content:center;" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraFlix APK</span></a>`
+		heroDLBtn = `<a class="btn-dl-hero" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraPlay APK</span>` + metaSpan + `</a>`
+		modalDLBtn = `<a class="btn-dl-hero" style="justify-content:center;" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraPlay APK</span></a>`
 	}
 
 	guideDLBtn := `<a class="btn-glass" href="#updates">APK Pending</a>`
 	if strings.TrimSpace(d.APKDownloadURL) != "" {
 		safeDL := html.EscapeString(d.APKDownloadURL)
-		guideDLBtn = `<a class="btn-dl-hero" style="height:44px;padding:0 18px;font-size:.88rem;" href="` + safeDL + `">` + dlSmallIcon + `<span>Download AuroraFlix App</span></a>`
+		guideDLBtn = `<a class="btn-dl-hero" style="height:44px;padding:0 18px;font-size:.88rem;" href="` + safeDL + `">` + dlSmallIcon + `<span>Download AuroraPlay App</span></a>`
 	}
 
 	heroTGBtn := `<a class="btn-glass" href="#bot-guide">` + tgIcon + `<span>Search &amp; /app in Telegram</span></a>`
@@ -482,7 +482,7 @@ func RenderWatchHTML(d WatchViewData) string {
 
 	var appCTAs []string
 	if strings.TrimSpace(d.APKDownloadURL) != "" {
-		lbl := "Download AuroraFlix App"
+		lbl := "Download AuroraPlay App"
 		if ver := strings.TrimSpace(d.AppVersion); ver != "" {
 			lbl += " (v" + html.EscapeString(ver) + ")"
 		}
@@ -495,7 +495,7 @@ func RenderWatchHTML(d WatchViewData) string {
 		}
 		appCTAs = append(appCTAs, `<a class="btn" href="`+html.EscapeString(d.TelegramBotURL)+`" target="_blank" rel="noopener noreferrer">`+botLbl+`</a>`)
 	}
-	appPromoHTML := `<section class="deck-card app-promo"><div><div class="app-promo-kicker">AuroraFlix App &amp; Telegram Bot Sync</div><div class="app-promo-sub">Type any movie name in our Telegram Bot for instant Watch &amp; Download links — or send any movie/series file to the bot and it will automatically be added to the AuroraFlix App.</div></div>`
+	appPromoHTML := `<section class="deck-card app-promo"><div><div class="app-promo-kicker">AuroraPlay App &amp; Telegram Bot Sync</div><div class="app-promo-sub">Type any movie name in our Telegram Bot for instant Watch &amp; Download links — or send any movie/series file to the bot and it will automatically be added to the AuroraPlay App.</div></div>`
 	if len(appCTAs) > 0 {
 		appPromoHTML += `<div class="app-promo-actions">` + strings.Join(appCTAs, "") + `</div>`
 	}

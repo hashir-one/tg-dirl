@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,8 +33,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import `in`.hxdev.auroraflix.data.download.OfflineStatus
+import `in`.hxdev.auroraflix.data.update.AppUpdateState
 import `in`.hxdev.auroraflix.di.AppContainer
+import `in`.hxdev.auroraflix.ui.components.AppUpdateDialog
 import `in`.hxdev.auroraflix.ui.components.AuroraBottomNavBar
 import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
 import `in`.hxdev.auroraflix.ui.components.AuroraSplashOverlay
@@ -44,7 +49,7 @@ import `in`.hxdev.auroraflix.ui.screens.LoginScreen
 import `in`.hxdev.auroraflix.ui.screens.MyProfileScreen
 import `in`.hxdev.auroraflix.ui.screens.ProfilePickerScreen
 import `in`.hxdev.auroraflix.ui.screens.SearchScreen
-import `in`.hxdev.auroraflix.ui.theme.AuroraFlixTheme
+import `in`.hxdev.auroraflix.ui.theme.AuroraPlayTheme
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.async
@@ -96,7 +101,21 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val userPrefs by container.userPreferences.state.collectAsState()
-            AuroraFlixTheme(themeId = userPrefs.themeId) {
+            val updateUi by container.appUpdateManager.uiState.collectAsState()
+
+            DisposableEffect(this@MainActivity) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        container.appUpdateManager.onHostResumed()
+                    }
+                }
+                this@MainActivity.lifecycle.addObserver(observer)
+                onDispose {
+                    this@MainActivity.lifecycle.removeObserver(observer)
+                }
+            }
+
+            AuroraPlayTheme(themeId = userPrefs.themeId) {
                 val navController = rememberNavController()
                 val backStack by navController.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route.orEmpty()
@@ -133,6 +152,15 @@ class MainActivity : ComponentActivity() {
                 }
                 BackHandler(enabled = showAppExitDialog) {
                     showAppExitDialog = false
+                }
+                BackHandler(enabled = updateUi.dialogVisible && updateUi.status !is AppUpdateState.Downloading) {
+                    container.appUpdateManager.dismissDialog(snooze = updateUi.status is AppUpdateState.Available)
+                }
+
+                LaunchedEffect(showSplashOverlay, currentRoute) {
+                    if (!showSplashOverlay && !currentRoute.startsWith("player/")) {
+                        container.appUpdateManager.checkForUpdate(force = false)
+                    }
                 }
 
                 LaunchedEffect(showSplashOverlay) {
@@ -279,6 +307,7 @@ class MainActivity : ComponentActivity() {
                                     authStorage = container.authStorage,
                                     userPreferences = container.userPreferences,
                                     downloadManager = container.downloadManager,
+                                    appUpdateManager = container.appUpdateManager,
                                     onSwitchProfile = {
                                         navController.navigate("profiles")
                                     },
@@ -364,8 +393,8 @@ class MainActivity : ComponentActivity() {
 
                     AuroraExitConfirmDialog(
                         visible = showAppExitDialog,
-                        eyebrow = "AuroraFlix",
-                        title = "Exit AuroraFlix?",
+                        eyebrow = "AuroraPlay",
+                        title = "Exit AuroraPlay?",
                         subtitle = if (activeDownloads > 0) {
                             "$activeDownloads active offline download(s) will pause if you close the app now."
                         } else {
@@ -379,6 +408,18 @@ class MainActivity : ComponentActivity() {
                             finish()
                         },
                     )
+
+                    if (!showSplashOverlay && !currentRoute.startsWith("player/")) {
+                        AppUpdateDialog(
+                            uiState = updateUi,
+                            onStartUpdate = { info -> container.appUpdateManager.startUpdateFlow(info) },
+                            onOpenPermissionSettings = { info, apk ->
+                                container.appUpdateManager.openInstallPermissionSettings(info, apk)
+                            },
+                            onCancelDownload = { container.appUpdateManager.cancelDownload() },
+                            onDismiss = { snooze -> container.appUpdateManager.dismissDialog(snooze = snooze) },
+                        )
+                    }
                 }
             }
         }

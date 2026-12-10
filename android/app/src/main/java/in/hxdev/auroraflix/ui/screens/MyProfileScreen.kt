@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import `in`.hxdev.auroraflix.BuildConfig
 import `in`.hxdev.auroraflix.data.download.OfflineDownloadManager
 import `in`.hxdev.auroraflix.data.download.OfflineStatus
 import `in`.hxdev.auroraflix.data.local.AuthStorage
@@ -73,6 +75,9 @@ import `in`.hxdev.auroraflix.data.local.UserPreferences
 import `in`.hxdev.auroraflix.data.model.CatalogHomeDto
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.data.update.AppUpdateManager
+import `in`.hxdev.auroraflix.data.update.AppUpdateMath
+import `in`.hxdev.auroraflix.data.update.AppUpdateState
 import `in`.hxdev.auroraflix.ui.components.AuroraGlossyButton
 import `in`.hxdev.auroraflix.ui.components.ContinueWatchingCard
 import `in`.hxdev.auroraflix.ui.components.PosterCard
@@ -97,6 +102,7 @@ fun MyProfileScreen(
     authStorage: AuthStorage,
     userPreferences: UserPreferences,
     downloadManager: OfflineDownloadManager,
+    appUpdateManager: AppUpdateManager,
     onSwitchProfile: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenDetail: (Long) -> Unit,
@@ -107,12 +113,14 @@ fun MyProfileScreen(
     val snackbar = remember { SnackbarHostState() }
     val prefs by userPreferences.state.collectAsState()
     val downloads by downloadManager.downloads.collectAsState()
+    val updateUi by appUpdateManager.uiState.collectAsState()
     val session = remember { authStorage.load() }
 
     var home by remember { mutableStateOf<CatalogHomeDto?>(null) }
     var canChangePassword by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
 
     fun refresh() {
         scope.launch {
@@ -146,7 +154,7 @@ fun MyProfileScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
-                Text("My AuroraFlix", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("My AuroraPlay", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             }
 
             // Active Profile Header Card
@@ -477,6 +485,86 @@ fun MyProfileScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Sign Out", color = StatusDanger, fontSize = 13.sp)
                         }
+                    }
+                }
+            }
+
+            // App Version & In-App Online Updater
+            item {
+                val remoteVer = updateUi.latestKnownInfo?.appVersion?.trim().orEmpty()
+                val updateReady = remoteVer.isNotEmpty() &&
+                    AppUpdateMath.compareAppVersions(remoteVer, BuildConfig.VERSION_NAME) > 0
+                val isDownloadingUpdate = updateUi.status is AppUpdateState.Downloading
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(ObsidianCard)
+                        .border(1.dp, GoldBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AuroraPlay v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                text = when {
+                                    isDownloadingUpdate -> "Downloading update package..."
+                                    updateReady -> "Update v$remoteVer available for in-app install"
+                                    else -> "Online updates checked against your server"
+                                },
+                                color = if (updateReady) GoldBright else TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    AuroraGlossyButton(
+                        enabled = !checkingUpdate,
+                        onClick = {
+                            if (isDownloadingUpdate) {
+                                appUpdateManager.openUpdatePrompt()
+                                return@AuroraGlossyButton
+                            }
+                            checkingUpdate = true
+                            scope.launch {
+                                appUpdateManager.checkForUpdate(force = true)
+                                    .onSuccess { st ->
+                                        if (st is AppUpdateState.UpToDate) {
+                                            snackbar.showSnackbar("You're on the latest AuroraPlay v${BuildConfig.VERSION_NAME}")
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        snackbar.showSnackbar(err.message ?: "Unable to check for updates")
+                                    }
+                                checkingUpdate = false
+                            }
+                        },
+                        height = 42.dp,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                checkingUpdate -> "Checking Server..."
+                                isDownloadingUpdate -> "View Download Progress"
+                                updateReady -> "Install Update v$remoteVer"
+                                else -> "Check for Updates"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                        )
                     }
                 }
             }

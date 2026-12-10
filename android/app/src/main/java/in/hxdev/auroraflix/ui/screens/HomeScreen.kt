@@ -401,7 +401,7 @@ fun HomeScreen(
                 ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "AURORAFLIX",
+                        text = "AURORAPLAY",
                         color = GoldBright,
                         fontWeight = FontWeight.Black,
                         fontSize = 19.sp,

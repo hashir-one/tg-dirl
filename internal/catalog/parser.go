@@ -46,7 +46,7 @@ var (
 )
 
 // IsVideoMedia reports whether mimeType or fileName identifies a playable video asset
-// suitable for streaming in the AuroraFlix catalog (excluding photos/zips/apks).
+// suitable for streaming in the AuroraPlay catalog (excluding photos/zips/apks).
 func IsVideoMedia(mimeType, fileName string) bool {
 	mimeLower := strings.ToLower(strings.TrimSpace(mimeType))
 	if strings.HasPrefix(mimeLower, "video/") {

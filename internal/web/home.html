@@ -1929,7 +1929,7 @@
             <h1 class="hero-title">Private Streaming, <span class="hero-accent">Zero Compromise.</span></h1>
             <p class="hero-desc hero-copy">
               Type any movie name in our Telegram Bot to get instant Watch Online &amp; Download links, or send any
-              movie/series file to automatically add it to the AuroraFlix Android App — backed by Media3, Jellyfin
+              movie/series file to automatically add it to the AuroraPlay Android App — backed by Media3, Jellyfin
               FFmpeg, and direct MTProto APK delivery.
             </p>
 
@@ -2024,7 +2024,7 @@
           <div class="bot-guide-head">
             <div>
               <div class="spec-kicker">Telegram Bot &bull; Instant Search &amp; App Sync</div>
-              <h2>Find Movies in Seconds &amp; Auto-Add to AuroraFlix App</h2>
+              <h2>Find Movies in Seconds &amp; Auto-Add to AuroraPlay App</h2>
               <div class="bot-guide-sub">Use the Telegram Bot directly in chat — search the indexed database by name or
                 send your own movie/series files so they automatically appear in the app.</div>
             </div>
@@ -2045,12 +2045,12 @@
               <div class="spec-kicker">Step 02 // Auto-Index</div>
               <h3>Send File &rarr; Auto-Added to App</h3>
               <p>Send or forward any movie or series file (up to <span class="code-inline">4 GB</span>) to the bot —
-                instant links generate for you and the title is <strong>automatically added to the AuroraFlix
+                instant links generate for you and the title is <strong>automatically added to the AuroraPlay
                   App</strong>.</p>
             </div>
             <div class="guide-step">
               <div class="spec-kicker">Step 03 // Android App</div>
-              <h3>Download AuroraFlix APK</h3>
+              <h3>Download AuroraPlay APK</h3>
               <p>Install the signed Android <span class="code-inline">.apk</span> above or send <span
                   class="code-inline">/app</span> in Telegram to stream every indexed movie with subtitles and Continue
                 Watching.</p>
@@ -2097,10 +2097,10 @@
   <div id="titleModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-box">
       <div class="modal-head">
-        <h3 id="modalTitle">AuroraFlix</h3>
+        <h3 id="modalTitle">AuroraPlay</h3>
         <button type="button" class="modal-close" id="modalCloseBtn" aria-label="Close">✕</button>
       </div>
-      <div class="modal-meta" id="modalMeta">Stream in the AuroraFlix Android app, or type this title in our Telegram
+      <div class="modal-meta" id="modalMeta">Stream in the AuroraPlay Android app, or type this title in our Telegram
         Bot for direct Download &amp; Watch links.</div>
       <div class="modal-actions" id="modalActions">__MODAL_CTAS_HTML__</div>
     </div>
@@ -2112,7 +2112,7 @@
     (function () {
       const root = document.documentElement;
       const metaTheme = document.getElementById('metaThemeColor');
-      const savedTheme = localStorage.getItem('auroraflix_home_theme_v2') || 'light';
+      const savedTheme = localStorage.getItem('auroraplay_home_theme_v1') || localStorage.getItem('auroraflix_home_theme_v2') || 'light';
       root.setAttribute('data-theme', savedTheme);
 
       const themeBtn = document.getElementById('themeToggleBtn');
@@ -2130,7 +2130,7 @@
         themeBtn.addEventListener('click', () => {
           const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
           root.setAttribute('data-theme', next);
-          localStorage.setItem('auroraflix_home_theme_v2', next);
+          localStorage.setItem('auroraplay_home_theme_v1', next);
           updateThemeIcon();
         });
       }
@@ -2191,8 +2191,8 @@
         const yr = item.year ? ` (${item.year})` : '';
         const tp = item.media_type === 'series' ? 'TV Series' : 'Movie';
         const ql = item.quality_label ? ` • ${item.quality_label}` : '';
-        modalTitle.textContent = (item.title || 'AuroraFlix') + yr;
-        modalMeta.textContent = `${tp}${ql} — Download AuroraFlix to stream this title directly from ${serverOrigin}.`;
+        modalTitle.textContent = (item.title || 'AuroraPlay') + yr;
+        modalMeta.textContent = `${tp}${ql} — Download AuroraPlay to stream this title directly from ${serverOrigin}.`;
         modal.classList.add('open');
       }
 
@@ -2457,7 +2457,7 @@
           bgImg.classList.add('swapping');
         }
         if (spotTitleEl) {
-          spotTitleEl.textContent = item.year ? `${item.title} (${item.year})` : (item.title || 'AuroraFlix');
+          spotTitleEl.textContent = item.year ? `${item.title} (${item.year})` : (item.title || 'AuroraPlay');
         }
         if (spotMetaEl) {
           const parts = [item.media_type === 'series' ? 'TV Series' : 'Movie'];

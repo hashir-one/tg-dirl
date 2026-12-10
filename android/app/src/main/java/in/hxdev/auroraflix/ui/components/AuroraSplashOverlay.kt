@@ -322,7 +322,7 @@ fun AuroraSplashOverlay(
                         },
                 ) {
                     Text(
-                        text = "AURORAFLIX",
+                        text = "AURORAPLAY",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 6.5.sp,
