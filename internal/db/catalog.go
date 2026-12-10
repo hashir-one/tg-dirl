@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -841,6 +842,23 @@ LIMIT 40`, userKey)
 	return out, nil
 }
 
+func normalizeSearchQuery(raw string) string {
+	cleaned := strings.NewReplacer("'", "", "’", "", "`", "").Replace(strings.ToLower(strings.TrimSpace(raw)))
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	prevSpace := false
+	for _, r := range cleaned {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			prevSpace = false
+		} else if !prevSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+			prevSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // QueryCatalogTitles searches and filters catalog titles with pagination.
 func (s *Store) QueryCatalogTitles(ctx context.Context, q, mediaType, genre, userKey string, limit, offset int) ([]CatalogTitle, int, error) {
 	if s == nil || s.pool == nil {
@@ -853,6 +871,7 @@ func (s *Store) QueryCatalogTitles(ctx context.Context, q, mediaType, genre, use
 		offset = 0
 	}
 	q = strings.TrimSpace(q)
+	normQ := normalizeSearchQuery(q)
 	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
 	genre = strings.TrimSpace(genre)
 
@@ -863,11 +882,11 @@ SELECT COUNT(*) FROM (
 	FROM tg_catalog_titles t
 	WHERE t.active_file_count > 0
 	  AND ($1 = '' OR t.media_type = $1)
-	  AND ($2 = '' OR t.title ILIKE '%' || $2 || '%' OR t.original_title ILIKE '%' || $2 || '%')
+	  AND ($2 = '' OR t.title ILIKE '%' || $2 || '%' OR t.original_title ILIKE '%' || $2 || '%' OR ($4 <> '' AND t.normalized_name ILIKE '%' || $4 || '%'))
 	  AND ($3 = '' OR t.genres ILIKE '%' || $3 || '%')
 	LIMIT 2000
 ) sub`,
-		mediaType, q, genre,
+		mediaType, q, genre, normQ,
 	).Scan(&total)
 	if err != nil {
 		return nil, 0, err
@@ -876,11 +895,18 @@ SELECT COUNT(*) FROM (
 	rows, err := s.pool.Query(ctx, catalogTitleSummarySQL+`
 WHERE t.active_file_count > 0
   AND ($2 = '' OR t.media_type = $2)
-  AND ($3 = '' OR t.title ILIKE '%' || $3 || '%' OR t.original_title ILIKE '%' || $3 || '%')
+  AND ($3 = '' OR t.title ILIKE '%' || $3 || '%' OR t.original_title ILIKE '%' || $3 || '%' OR ($7 <> '' AND t.normalized_name ILIKE '%' || $7 || '%'))
   AND ($4 = '' OR t.genres ILIKE '%' || $4 || '%')
-ORDER BY t.updated_at DESC, t.id DESC
+ORDER BY
+  CASE
+    WHEN $3 = '' THEN 1
+    WHEN LOWER(t.title) = LOWER($3) OR ($7 <> '' AND t.normalized_name = $7) THEN 0
+    WHEN LEFT(LOWER(t.title), LENGTH($3)) = LOWER($3) OR ($7 <> '' AND LEFT(t.normalized_name, LENGTH($7)) = $7) THEN 1
+    ELSE 2
+  END ASC,
+  t.updated_at DESC, t.id DESC
 LIMIT $5 OFFSET $6`,
-		userKey, mediaType, q, genre, limit, offset,
+		userKey, mediaType, q, genre, limit, offset, normQ,
 	)
 	if err != nil {
 		return nil, 0, err

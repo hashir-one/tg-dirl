@@ -600,6 +600,37 @@
     .p-meta strong { font-size: 0.84rem; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .p-meta small { font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+    .app-promo {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 18px;
+    }
+    .app-promo-kicker {
+      font-size: 0.78rem;
+      font-weight: 750;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--gold-bright);
+      margin-bottom: 4px;
+    }
+    [data-theme="light"] .app-promo-kicker { color: var(--gold-deep); }
+    .app-promo-sub {
+      font-size: 0.83rem;
+      color: var(--muted);
+      line-height: 1.48;
+      max-width: 620px;
+    }
+    .app-promo-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
     .footer {
       margin-top: 22px;
       font-size: 0.78rem;
@@ -735,6 +766,7 @@
 
       __EXTERNAL_PLAYERS__
     </div>
+    __APP_PROMO_CARD__
   </main>
 
   <footer class="footer">

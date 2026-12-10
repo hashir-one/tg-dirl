@@ -966,9 +966,11 @@
       border-right: 1px solid var(--border-soft);
       transition: background-color 0.22s ease;
     }
+
     .tele-cell:hover {
       background: rgba(255, 255, 255, 0.22);
     }
+
     [data-theme="dark"] .tele-cell:hover {
       background: rgba(255, 255, 255, 0.05);
     }
@@ -1313,6 +1315,78 @@
       font-weight: 700;
     }
 
+    /* Telegram Bot Search & Auto-Add Onboarding Strip */
+    .bot-guide-sec {
+      padding: 6px 0 26px;
+    }
+
+    .bot-guide-wrap {
+      padding: 24px 26px;
+    }
+
+    .bot-guide-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .bot-guide-head h2 {
+      margin: 0 0 5px;
+      font-size: 1.24rem;
+      font-weight: 780;
+      letter-spacing: -0.02em;
+    }
+
+    .bot-guide-sub {
+      color: var(--muted);
+      font-size: 0.88rem;
+      line-height: 1.5;
+      max-width: 640px;
+    }
+
+    .bot-guide-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .bot-guide-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .guide-step {
+      padding: 16px 18px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--border-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    [data-theme="light"] .guide-step {
+      background: rgba(255, 255, 255, 0.56);
+    }
+
+    .guide-step h3 {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 750;
+    }
+
+    .guide-step p {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.54;
+    }
+
     /* Technical System Spec Rail */
     .system-sec {
       padding: 10px 0 36px;
@@ -1417,6 +1491,7 @@
       transform: translateY(10px) scale(0.98);
       transition: transform 0.22s ease;
     }
+
     .modal-box::before {
       content: "";
       position: absolute;
@@ -1524,7 +1599,8 @@
         border-bottom: 1px solid var(--border-soft);
       }
 
-      .spec-rail {
+      .spec-rail,
+      .bot-guide-grid {
         grid-template-columns: minmax(0, 1fr);
       }
 
@@ -1821,6 +1897,7 @@
         </a>
         <nav class="top-nav" aria-label="Primary">
           <a href="#updates">Latest Index</a>
+          <a href="#bot-guide">Telegram Bot</a>
           <a href="#system">System</a>
         </nav>
         <div class="top-right">
@@ -1851,9 +1928,9 @@
             </div>
             <h1 class="hero-title">Private Streaming, <span class="hero-accent">Zero Compromise.</span></h1>
             <p class="hero-desc hero-copy">
-              Native Android playback built on Media3 and Jellyfin FFmpeg, backed directly by your multi-bot MTProto
-              archive. Seekable 4K HDR streams, multi-audio MKV support, synced profiles, and direct APK delivery via
-              web or Telegram.
+              Type any movie name in our Telegram Bot to get instant Watch Online &amp; Download links, or send any
+              movie/series file to automatically add it to the AuroraFlix Android App — backed by Media3, Jellyfin
+              FFmpeg, and direct MTProto APK delivery.
             </p>
 
             <div class="cta-group hero-cta-anim">
@@ -1942,6 +2019,39 @@
         <div class="glass-panel feed-strip" id="feedStrip">__INITIAL_FEED_ROWS__</div>
       </section>
 
+      <section id="bot-guide" class="bot-guide-sec reveal-sec">
+        <div class="glass-panel bot-guide-wrap">
+          <div class="bot-guide-head">
+            <div>
+              <div class="spec-kicker">Telegram Bot &bull; Instant Search &amp; App Sync</div>
+              <h2>Find Movies in Seconds &amp; Auto-Add to AuroraFlix App</h2>
+              <div class="bot-guide-sub">Use the Telegram Bot directly in chat — search the indexed database by name or send your own movie/series files so they automatically appear in the app.</div>
+            </div>
+            <div class="bot-guide-actions">
+              __GUIDE_DL_BTN__
+              __GUIDE_TG_BTN__
+            </div>
+          </div>
+          <div class="bot-guide-grid">
+            <div class="guide-step">
+              <div class="spec-kicker">Step 01 // Bot Search</div>
+              <h3>Type Any Movie Name</h3>
+              <p>Message any title (like <span class="code-inline">Dune</span> or <span class="code-inline">/search Iron Man</span>) in the bot. If it is in our library, you immediately receive Download &amp; Watch Online links.</p>
+            </div>
+            <div class="guide-step">
+              <div class="spec-kicker">Step 02 // Auto-Index</div>
+              <h3>Send File &rarr; Auto-Added to App</h3>
+              <p>Send or forward any movie or series file (up to <span class="code-inline">4 GB</span>) to the bot — instant links generate for you and the title is <strong>automatically added to the AuroraFlix App</strong>.</p>
+            </div>
+            <div class="guide-step">
+              <div class="spec-kicker">Step 03 // Android App</div>
+              <h3>Download AuroraFlix APK</h3>
+              <p>Install the signed Android <span class="code-inline">.apk</span> above or send <span class="code-inline">/app</span> in Telegram to stream every indexed movie with subtitles and Continue Watching.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section id="system" class="system-sec reveal-sec">
         <div class="glass-panel spec-rail">
           <div class="spec-col">
@@ -1958,10 +2068,11 @@
           </div>
           <div class="spec-col">
             <div class="spec-kicker">03 // Quick Connect</div>
-            <h3>Install &amp; Sign In</h3>
-            <p>Download the signed <span class="code-inline">.apk</span> above or send <span
-                class="code-inline">/app</span> in Telegram, allow unknown apps, and connect to <span
-                class="code-inline">__SERVER_ORIGIN__</span>.</p>
+            <h3>Install, Search &amp; Auto-Add</h3>
+            <p>Download the signed <span class="code-inline">.apk</span> or run <span
+                class="code-inline">/app</span> in Telegram. Connect to <span
+                class="code-inline">__SERVER_ORIGIN__</span> — type movie names to search or send files to auto-add to
+              the app.</p>
           </div>
         </div>
       </section>
@@ -1970,7 +2081,7 @@
     <footer>
       <div class="container footer-inner">
         <span>&copy; __YEAR__ __BRAND__ — Private Media Streaming System</span>
-        <span>Telegram Bot Command: <span class="code-inline">/app</span></span>
+        <span>Telegram Bot: Search by name &bull; Send files to auto-add &bull; <span class="code-inline">/app</span></span>
       </div>
     </footer>
   </div>
@@ -1981,7 +2092,7 @@
         <h3 id="modalTitle">AuroraFlix</h3>
         <button type="button" class="modal-close" id="modalCloseBtn" aria-label="Close">✕</button>
       </div>
-      <div class="modal-meta" id="modalMeta">Stream this title inside the AuroraFlix Android app.</div>
+      <div class="modal-meta" id="modalMeta">Stream in the AuroraFlix Android app, or type this title in our Telegram Bot for direct Download &amp; Watch links.</div>
       <div class="modal-actions" id="modalActions">__MODAL_CTAS_HTML__</div>
     </div>
   </div>

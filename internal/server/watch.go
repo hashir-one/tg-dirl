@@ -39,6 +39,19 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	tier := s.watchEngineLabel()
 	ext := strings.ToUpper(strings.TrimPrefix(path.Ext(meta.FileName), "."))
 
+	var botUser, tgURL string
+	if s.botUserFn != nil {
+		botUser = strings.TrimPrefix(strings.TrimSpace(s.botUserFn()), "@")
+		if botUser != "" {
+			tgURL = "https://t.me/" + url.PathEscape(botUser) + "?start=app"
+		}
+	}
+	rel, hasAPK, _ := s.inspectAPKAvailability()
+	apkDLURL := ""
+	if hasAPK {
+		apkDLURL = baseURL + "/download/auroraflix.apk"
+	}
+
 	rendered := web.RenderWatchHTML(web.WatchViewData{
 		BrandName:       s.cfg.GetBrandName(),
 		FileName:        meta.FileName,
@@ -48,6 +61,10 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		EngineTier:      tier,
 		StreamURL:       streamURL,
 		DownloadURL:     downloadURL,
+		APKDownloadURL:  apkDLURL,
+		AppVersion:      rel.Version,
+		TelegramBotURL:  tgURL,
+		BotUsername:     botUser,
 		IsVideo:         isVideo,
 		IsAudio:         isAudio,
 		IsImage:         isImage,

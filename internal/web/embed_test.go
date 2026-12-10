@@ -41,6 +41,9 @@ func TestRenderWatchHTMLVariantsAndEscaping(t *testing.T) {
 			t.Fatalf("expected %q in archive watch output", want)
 		}
 	}
+	if !strings.Contains(audioHTML, `send any movie/series file to the bot`) {
+		t.Fatalf("expected bot auto-add & search tip in watch output")
+	}
 	if strings.Contains(zipHTML, `Open in External Player`) {
 		t.Fatalf("archive watch output should not render video external players card")
 	}
@@ -100,6 +103,10 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		"goldSweep",
 		"glass-panel",
 		`data-theme="light"`,
+		`id="bot-guide"`,
+		"Type Any Movie Name",
+		"automatically added to the AuroraFlix App",
+		"Open @AuroraFlixBot",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)

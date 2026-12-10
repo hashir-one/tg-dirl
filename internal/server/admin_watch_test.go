@@ -87,6 +87,9 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 	fs := &fakeRangeStreamer{payload: payload}
 	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: meta}, fs, func() bool { return true })
 	srv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
+	srv.AttachBotUsernameFn(func() string { return "AuroraFlixBot" })
+	cfg.AppAPKURL = "https://example.test/files/auroraflix.apk"
+	cfg.AppVersion = "1.0.6"
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -119,6 +122,9 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 		`id="speedBtn"`,
 		`VLC Player`,
 		`MX Player Pro`,
+		`Download AuroraFlix App (v1.0.6)`,
+		`Search &amp; Upload via @AuroraFlixBot`,
+		`automatically be added to the AuroraFlix App`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected %q in redesigned /watch output", want)

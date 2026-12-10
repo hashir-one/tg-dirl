@@ -160,15 +160,23 @@ func RenderHomeHTML(d HomeViewData) string {
 		modalDLBtn = `<a class="btn-dl-hero" style="justify-content:center;" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraFlix APK</span></a>`
 	}
 
-	heroTGBtn := `<a class="btn-glass" href="#system">` + tgIcon + `<span>Use /app in Telegram</span></a>`
-	modalTGBtn := `<span class="util-chip">Send /app in Telegram bot</span>`
+	guideDLBtn := `<a class="btn-glass" href="#updates">APK Pending</a>`
+	if strings.TrimSpace(d.APKDownloadURL) != "" {
+		safeDL := html.EscapeString(d.APKDownloadURL)
+		guideDLBtn = `<a class="btn-dl-hero" style="height:44px;padding:0 18px;font-size:.88rem;" href="` + safeDL + `">` + dlSmallIcon + `<span>Download AuroraFlix App</span></a>`
+	}
+
+	heroTGBtn := `<a class="btn-glass" href="#bot-guide">` + tgIcon + `<span>Search &amp; /app in Telegram</span></a>`
+	guideTGBtn := `<span class="util-chip">Send title or file to Telegram bot</span>`
+	modalTGBtn := `<span class="util-chip">Send /app or title in Telegram bot</span>`
 	if strings.TrimSpace(d.TelegramBotURL) != "" {
 		safeTG := html.EscapeString(d.TelegramBotURL)
-		label := "Get APK via Telegram"
+		label := "Open Telegram Bot"
 		if strings.TrimSpace(d.BotUsername) != "" {
-			label = "Get via @" + html.EscapeString(d.BotUsername)
+			label = "Open @" + html.EscapeString(d.BotUsername)
 		}
 		heroTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
+		guideTGBtn = `<a class="btn-glass" style="height:44px;padding:0 16px;font-size:.86rem;" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
 		modalTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
 	}
 
@@ -298,6 +306,8 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__HEADER_DL_BTN__", headerDLBtn,
 		"__HERO_DL_BTN__", heroDLBtn,
 		"__HERO_TG_BTN__", heroTGBtn,
+		"__GUIDE_DL_BTN__", guideDLBtn,
+		"__GUIDE_TG_BTN__", guideTGBtn,
 		"__MODAL_CTAS_HTML__", modalDLBtn+modalTGBtn,
 		"__APP_VERSION__", safeVer,
 		"__APK_SIZE_CHIP__", apkSizeChip,
@@ -391,6 +401,10 @@ type WatchViewData struct {
 	EngineTier      string
 	StreamURL       string
 	DownloadURL     string
+	APKDownloadURL  string
+	AppVersion      string
+	TelegramBotURL  string
+	BotUsername     string
 	IsVideo         bool
 	IsAudio         bool
 	IsImage         bool
@@ -466,6 +480,27 @@ func RenderWatchHTML(d WatchViewData) string {
 	jsDL, _ := json.Marshal(d.DownloadURL)
 	jsFile, _ := json.Marshal(d.FileName)
 
+	var appCTAs []string
+	if strings.TrimSpace(d.APKDownloadURL) != "" {
+		lbl := "Download AuroraFlix App"
+		if ver := strings.TrimSpace(d.AppVersion); ver != "" {
+			lbl += " (v" + html.EscapeString(ver) + ")"
+		}
+		appCTAs = append(appCTAs, `<a class="btn btn-gold" href="`+html.EscapeString(d.APKDownloadURL)+`">`+lbl+`</a>`)
+	}
+	if strings.TrimSpace(d.TelegramBotURL) != "" {
+		botLbl := "Open Telegram Bot"
+		if strings.TrimSpace(d.BotUsername) != "" {
+			botLbl = "Search &amp; Upload via @" + html.EscapeString(d.BotUsername)
+		}
+		appCTAs = append(appCTAs, `<a class="btn" href="`+html.EscapeString(d.TelegramBotURL)+`" target="_blank" rel="noopener noreferrer">`+botLbl+`</a>`)
+	}
+	appPromoHTML := `<section class="deck-card app-promo"><div><div class="app-promo-kicker">AuroraFlix App &amp; Telegram Bot Sync</div><div class="app-promo-sub">Type any movie name in our Telegram Bot for instant Watch &amp; Download links — or send any movie/series file to the bot and it will automatically be added to the AuroraFlix App.</div></div>`
+	if len(appCTAs) > 0 {
+		appPromoHTML += `<div class="app-promo-actions">` + strings.Join(appCTAs, "") + `</div>`
+	}
+	appPromoHTML += `</section>`
+
 	replacer := strings.NewReplacer(
 		"__BRAND__", safeBrand,
 		"__FILENAME__", safeFile,
@@ -482,6 +517,7 @@ func RenderWatchHTML(d WatchViewData) string {
 		"__DECK_CLASS__", deckClass,
 		"__M3U_BTN__", m3uBtn,
 		"__EXTERNAL_PLAYERS__", extPlayers,
+		"__APP_PROMO_CARD__", appPromoHTML,
 		"__JS_STREAM_URL__", string(jsStream),
 		"__JS_DOWNLOAD_URL__", string(jsDL),
 		"__JS_FILENAME__", string(jsFile),

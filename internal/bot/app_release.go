@@ -134,6 +134,9 @@ func (h *Handler) onBotCallbackQuery(ctx context.Context, e tg.Entities, u *tg.U
 		return nil
 	}
 	dataStr := string(u.Data)
+	if strings.HasPrefix(dataStr, callbackCatalogPrefix) {
+		return h.handleCatalogCallback(ctx, senderID, dataStr, e, u)
+	}
 	if dataStr != callbackAppDownload {
 		h.answerCallback(ctx, u.QueryID, "")
 		return nil
