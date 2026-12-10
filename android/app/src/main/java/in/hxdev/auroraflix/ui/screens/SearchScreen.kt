@@ -9,9 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -20,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -44,12 +49,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
 import `in`.hxdev.auroraflix.ui.components.PosterCard
+import `in`.hxdev.auroraflix.ui.components.auroraPureGlass
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
@@ -111,74 +120,116 @@ fun SearchScreen(
 
     Scaffold(
         containerColor = ObsidianBg,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp),
+            )
+        },
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ObsidianBg)
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (showBackButton) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary)
-                        }
-                    } else {
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Search movies, series, 4K...", color = TextSecondary) },
-                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = GoldPrimary) },
-                        trailingIcon = {
-                            if (query.isNotBlank()) {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Rounded.Clear, null, tint = TextSecondary)
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldBright,
-                            unfocusedBorderColor = GoldBorder,
-                            focusedContainerColor = ObsidianElevated,
-                            unfocusedContainerColor = ObsidianElevated,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                            cursorColor = GoldBright,
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to ObsidianBg.copy(alpha = 0.88f),
+                            1.0f to Color.Transparent,
                         ),
-                        modifier = Modifier.weight(1f),
                     )
-                }
-
-                Spacer(Modifier.height(10.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .auroraPureGlass(shape = RoundedCornerShape(22.dp), strong = true)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val types = listOf("" to "All", "movie" to "Movies", "series" to "Series")
-                    items(types) { (key, label) ->
-                        val active = selectedType == key && selectedGenre.isBlank()
-                        FilterPill(
-                            label = label,
-                            selected = active,
-                            onClick = {
-                                selectedType = key
-                                if (key.isEmpty()) selectedGenre = ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (showBackButton) {
+                                IconButton(onClick = onBack) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                                }
+                            } else {
+                                AuroraVaultMiniCrest(size = 22.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = if (selectedGenre.isNotBlank()) selectedGenre else "Browse Catalog",
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .auroraPureGlass(shape = CircleShape, accentRim = true)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (loading) "Loading..." else "$total titles",
+                                color = GoldBright,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = { Text("Search movies, series, 4K...", color = TextSecondary) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = GoldPrimary) },
+                            trailingIcon = {
+                                if (query.isNotBlank()) {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(Icons.Rounded.Clear, null, tint = TextSecondary)
+                                    }
+                                }
                             },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = GoldBright,
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                                focusedContainerColor = Color(0x330B0C12),
+                                unfocusedContainerColor = Color(0x280B0C12),
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                cursorColor = GoldBright,
+                            ),
+                            modifier = Modifier.weight(1f),
                         )
                     }
-                    if (selectedGenre.isNotBlank()) {
-                        item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val types = listOf("" to "All", "movie" to "Movies", "series" to "Series")
+                        items(types) { (key, label) ->
+                            val active = selectedType == key && selectedGenre.isBlank()
                             FilterPill(
-                                label = "Genre: $selectedGenre ✕",
-                                selected = true,
-                                onClick = { selectedGenre = "" },
+                                label = label,
+                                selected = active,
+                                onClick = {
+                                    selectedType = key
+                                    if (key.isEmpty()) selectedGenre = ""
+                                },
                             )
+                        }
+                        if (selectedGenre.isNotBlank()) {
+                            item {
+                                FilterPill(
+                                    label = "Genre: $selectedGenre ✕",
+                                    selected = true,
+                                    onClick = { selectedGenre = "" },
+                                )
+                            }
                         }
                     }
                 }
@@ -202,9 +253,15 @@ fun SearchScreen(
                     }
                 }
                 else -> {
+                    val navBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 110.dp),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 14.dp,
+                            bottom = 104.dp + navBottomClearance,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

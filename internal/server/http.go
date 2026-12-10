@@ -131,8 +131,10 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /meta/{token}", s.handleMetalink)
 	mux.HandleFunc("GET /meta/{token}/{filename}", s.handleMetalink)
 	mux.HandleFunc("GET /sso/{token}", s.handleDynamicAdminSSO)
+	mux.HandleFunc("GET /download/auroraplay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /download/auroraflix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /download/app", s.handleAppAPKDownload)
+	mux.HandleFunc("GET /app/AuroraPlay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
 
@@ -165,7 +167,7 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
 	s.adminMux = adminMux
 
-	// AuroraFlix native Android catalog & sync endpoints
+	// AuroraPlay native Android catalog & sync endpoints
 	mux.HandleFunc("GET /api/app/info", s.handleAppInfo)
 	mux.HandleFunc("POST /api/app/register", s.handleAppRegister)
 	mux.HandleFunc("POST /api/app/login", s.handleAppLogin)
@@ -297,7 +299,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		rel, hasAPK, _ := s.inspectAPKAvailability()
 		var apkDLURL, apkSizeTxt string
 		if hasAPK {
-			apkDLURL = "/download/auroraflix.apk"
+			apkDLURL = "/download/auroraplay.apk"
 			if rel.Size > 0 {
 				apkSizeTxt = fmt.Sprintf("%.1f MB", float64(rel.Size)/(1024*1024))
 			}
@@ -448,6 +450,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.IsWorkerMode() {
 		mode = "worker"
 	}
+	nodeRole := mode
+	if s.cfg.IsStreamAppOnly() {
+		nodeRole = state.NodeTierStreamApp
+	}
 	botWorkers := 0
 	if s.adminPool != nil {
 		for _, snap := range s.adminPool.Snapshots() {
@@ -457,16 +463,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":         map[bool]string{true: "ok", false: "starting"}[ready],
-		"ready":          ready,
-		"mode":           mode,
-		"version":        buildInfo.Version,
-		"commit":         buildInfo.Commit,
-		"version_label":  buildInfo.Label,
-		"build_time":     buildInfo.BuildTime,
-		"bot_workers":    botWorkers,
-		"active_streams": s.activeStreams.Load(),
-		"uptime_sec":     int64(time.Since(s.startedAt).Seconds()),
+		"status":                 map[bool]string{true: "ok", false: "starting"}[ready],
+		"ready":                  ready,
+		"mode":                   mode,
+		"node_role":              nodeRole,
+		"version":                buildInfo.Version,
+		"commit":                 buildInfo.Commit,
+		"version_label":          buildInfo.Label,
+		"build_time":             buildInfo.BuildTime,
+		"bot_workers":            botWorkers,
+		"active_streams":         s.activeStreams.Load(),
+		"max_concurrent_streams": s.cfg.GetMaxConcurrentStreams(),
+		"uptime_sec":             int64(time.Since(s.startedAt).Seconds()),
 	})
 }
 
@@ -511,6 +519,16 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if s.cfg.IsStreamAppOnly() {
+			if disposition == "attachment" {
+				writeNoStoreError(w, "Direct downloads are disabled on this AuroraPlay stream node.", http.StatusForbidden)
+				return
+			}
+			if !isAuroraPlayRequest(r) {
+				writeNoStoreError(w, "AuroraPlay app User-Agent is required on this stream node.", http.StatusForbidden)
+				return
+			}
+		}
 		s.totalRequests.Add(1)
 
 		token := r.PathValue("token")
@@ -523,8 +541,23 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			return
 		}
 
+		isAppStream := disposition == "inline" && isAuroraPlayRequest(r)
 		if s.nodes != nil {
-			if mirrors := s.nodes.HealthyMirrorURLs(); len(mirrors) > 0 {
+			if isAppStream {
+				t1, t2 := s.nodes.AppStreamMirrorTiers(s.cfg.GetStreamOverflowPct())
+				if len(t1) > 0 {
+					w.Header().Set("X-Aurora-Tier1-Mirrors", strings.Join(t1, ","))
+				}
+				if len(t2) > 0 {
+					w.Header().Set("X-Aurora-Overflow-Mirrors", strings.Join(t2, ","))
+				}
+				combined := make([]string, 0, len(t1)+len(t2))
+				combined = append(combined, t1...)
+				combined = append(combined, t2...)
+				if len(combined) > 0 {
+					w.Header().Set("X-Aurora-Mirrors", strings.Join(combined, ","))
+				}
+			} else if mirrors := s.nodes.HealthyDownloadMirrors(); len(mirrors) > 0 {
 				w.Header().Set("X-Aurora-Mirrors", strings.Join(mirrors, ","))
 			}
 		}
@@ -532,7 +565,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		// Fast pre-redirect check: avoid burning primary bot Telegram RPC quota before 307 offload,
 		// while keeping small inline container/seek probes (<= 512 KiB) local for ~0.3s startup.
 		if s.shouldPreRedirect(r, disposition) {
-			if s.maybeRedirectWorkerDirect(w, r, true, disposition == "attachment") {
+			if s.maybeRedirectWorkerDirect(w, r, true, disposition == "attachment", isAppStream) {
 				return
 			}
 		}
@@ -546,7 +579,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			return
 		}
 
-		if !s.isFastInlineProbe(disposition, r.Header.Get("Range")) && s.maybeRedirectWorker(w, r, meta, true) {
+		if !s.isFastInlineProbe(disposition, r.Header.Get("Range")) && s.maybeRedirectWorker(w, r, meta, true, isAppStream) {
 			return
 		}
 
@@ -724,27 +757,22 @@ func (s *Server) shouldPreRedirect(r *http.Request, disposition string) bool {
 	return true
 }
 
-func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Request, allowSplit, strictNoWorkers503 bool) bool {
+func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Request, allowSplit, strictNoWorkers503, isAppStream bool) bool {
 	mode := s.cfg.GetWorkerRoutingMode()
-	var target string
-	var ok bool
 	includeSelf := s.cfg.GetWorkerIncludeSelf()
-	switch mode {
-	case "redirect":
-		target, ok = s.nodes.PickRedirectTarget(includeSelf, s.activeStreams.Load())
-	case "split":
-		if !allowSplit || r.Method != http.MethodGet {
-			return false
-		}
-		if includeSelf && strings.TrimSpace(r.Header.Get("Range")) == "" {
-			return false
-		}
-		target, ok = s.nodes.PickWeightedTarget(includeSelf, s.activeStreams.Load())
-	default:
+	if mode == "split" && (!allowSplit || r.Method != http.MethodGet || (includeSelf && strings.TrimSpace(r.Header.Get("Range")) == "")) {
 		return false
 	}
+	var target string
+	var ok bool
+	if isAppStream {
+		target, ok = s.nodes.PickAppStreamTarget(mode, includeSelf, s.activeStreams.Load(), s.cfg.GetStreamOverflowPct())
+	} else {
+		target, ok = s.nodes.PickDownloadTarget(mode, includeSelf, s.activeStreams.Load())
+	}
 	if !ok {
-		if strictNoWorkers503 && !includeSelf && allowSplit && r.Method == http.MethodGet && len(s.cfg.GetWorkerNodes()) > 0 {
+		hasRemote := len(s.cfg.GetWorkerNodes()) > 0 || (isAppStream && len(s.cfg.GetStreamWorkerNodes()) > 0)
+		if (mode == "redirect" || mode == "split") && strictNoWorkers503 && !includeSelf && allowSplit && r.Method == http.MethodGet && hasRemote {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Retry-After", "5")
 			http.Error(w, "Remote download workers are temporarily unavailable. Please retry shortly.", http.StatusServiceUnavailable)
@@ -759,14 +787,18 @@ func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, meta *tginternal.FileMeta, allowSplit bool) bool {
+func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, meta *tginternal.FileMeta, allowSplit, isAppStream bool) bool {
 	if s.cfg.IsWorkerMode() || s.nodes == nil || meta == nil {
 		return false
 	}
 	if r.URL.Query().Get("local") == "1" || isPreviewCrawler(r.UserAgent()) {
 		return false
 	}
-	return s.maybeRedirectWorkerDirect(w, r, allowSplit, true)
+	return s.maybeRedirectWorkerDirect(w, r, allowSplit, true, isAppStream)
+}
+
+func isAuroraPlayRequest(r *http.Request) bool {
+	return r != nil && strings.Contains(r.UserAgent(), "AuroraPlay/")
 }
 
 func writeNoStoreError(w http.ResponseWriter, msg string, status int) {

@@ -7,7 +7,7 @@
   <meta name="theme-color" id="metaThemeColor" content="#f5f2eb">
   <title>__TITLE_BRAND__ — Streaming System &amp; Releases</title>
   <link rel="icon" type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3ClinearGradient id='gB' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFF5CE'/%3E%3Cstop offset='50%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%2387610F'/%3E%3C/linearGradient%3E%3ClinearGradient id='gT' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFF7D6'/%3E%3Cstop offset='100%25' stop-color='%23D4AF37'/%3E%3C/linearGradient%3E%3ClinearGradient id='gD' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%23825D0D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='%2307070B'/%3E%3Cpath d='M54 21L82 37.2V70.8L54 87L26 70.8V37.2Z' fill='%23101016' stroke='url(%23gB)' stroke-width='4' stroke-linejoin='round'/%3E%3Cpath d='M45 38.5L71.5 54H45Z' fill='url(%23gT)'/%3E%3Cpath d='M45 54H71.5L45 69.5Z' fill='url(%23gD)'/%3E%3C/svg%3E">
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3ClinearGradient id='aT' x1='18' y1='22' x2='88' y2='56' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2338BDF8'/%3E%3Cstop offset='52%25' stop-color='%2334D399'/%3E%3Cstop offset='100%25' stop-color='%23F6DF8A'/%3E%3C/linearGradient%3E%3ClinearGradient id='aM' x1='30' y1='30' x2='86' y2='62' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFF7D6'/%3E%3Cstop offset='55%25' stop-color='%23E6C35A'/%3E%3Cstop offset='100%25' stop-color='%23D4AF37'/%3E%3C/linearGradient%3E%3ClinearGradient id='aL' x1='24' y1='62' x2='84' y2='86' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%23825D0D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='%23050609'/%3E%3Cpath d='M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z' fill='url(%23aT)'/%3E%3Cpath d='M34 31L84 54L34 77C39 63 39 45 34 31Z' fill='url(%23aM)'/%3E%3Cpath d='M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z' fill='url(%23aL)'/%3E%3Cpath d='M39 42L67 54L39 66Z' fill='%230A0B10'/%3E%3C/svg%3E">
   <style>
     :root,
     [data-theme="light"] {
@@ -966,9 +966,11 @@
       border-right: 1px solid var(--border-soft);
       transition: background-color 0.22s ease;
     }
+
     .tele-cell:hover {
       background: rgba(255, 255, 255, 0.22);
     }
+
     [data-theme="dark"] .tele-cell:hover {
       background: rgba(255, 255, 255, 0.05);
     }
@@ -1313,6 +1315,78 @@
       font-weight: 700;
     }
 
+    /* Telegram Bot Search & Auto-Add Onboarding Strip */
+    .bot-guide-sec {
+      padding: 6px 0 26px;
+    }
+
+    .bot-guide-wrap {
+      padding: 24px 26px;
+    }
+
+    .bot-guide-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .bot-guide-head h2 {
+      margin: 0 0 5px;
+      font-size: 1.24rem;
+      font-weight: 780;
+      letter-spacing: -0.02em;
+    }
+
+    .bot-guide-sub {
+      color: var(--muted);
+      font-size: 0.88rem;
+      line-height: 1.5;
+      max-width: 640px;
+    }
+
+    .bot-guide-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .bot-guide-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .guide-step {
+      padding: 16px 18px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--border-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    [data-theme="light"] .guide-step {
+      background: rgba(255, 255, 255, 0.56);
+    }
+
+    .guide-step h3 {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 750;
+    }
+
+    .guide-step p {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.54;
+    }
+
     /* Technical System Spec Rail */
     .system-sec {
       padding: 10px 0 36px;
@@ -1417,6 +1491,7 @@
       transform: translateY(10px) scale(0.98);
       transition: transform 0.22s ease;
     }
+
     .modal-box::before {
       content: "";
       position: absolute;
@@ -1524,7 +1599,8 @@
         border-bottom: 1px solid var(--border-soft);
       }
 
-      .spec-rail {
+      .spec-rail,
+      .bot-guide-grid {
         grid-template-columns: minmax(0, 1fr);
       }
 
@@ -1796,24 +1872,25 @@
           <span class="brand-logo" aria-hidden="true">
             <svg viewBox="0 0 108 108" fill="none">
               <defs>
-                <linearGradient id="homeVaultRim" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="#FFF5CE" />
-                  <stop offset="50%" stop-color="#D4AF37" />
-                  <stop offset="100%" stop-color="#87610F" />
+                <linearGradient id="homeAurTop" x1="18" y1="22" x2="88" y2="56" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#38BDF8" />
+                  <stop offset="52%" stop-color="#34D399" />
+                  <stop offset="100%" stop-color="#F6DF8A" />
                 </linearGradient>
-                <linearGradient id="homeVaultTop" x1="0" y1="0" x2="1" y2="1">
+                <linearGradient id="homeAurMid" x1="30" y1="30" x2="86" y2="62" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" stop-color="#FFF7D6" />
+                  <stop offset="55%" stop-color="#E6C35A" />
                   <stop offset="100%" stop-color="#D4AF37" />
                 </linearGradient>
-                <linearGradient id="homeVaultBot" x1="0" y1="0" x2="1" y2="1">
+                <linearGradient id="homeAurLow" x1="24" y1="62" x2="84" y2="86" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" stop-color="#D4AF37" />
                   <stop offset="100%" stop-color="#825D0D" />
                 </linearGradient>
               </defs>
-              <path d="M54 14L88.6 34V74L54 94L19.4 74V34Z" fill="#0E0E14" stroke="url(#homeVaultRim)"
-                stroke-width="4.5" stroke-linejoin="round" />
-              <path d="M44 35.5L74 54H44Z" fill="url(#homeVaultTop)" />
-              <path d="M44 54H74L44 72.5Z" fill="url(#homeVaultBot)" />
+              <path d="M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z" fill="url(#homeAurTop)" />
+              <path d="M34 31L84 54L34 77C39 63 39 45 34 31Z" fill="url(#homeAurMid)" />
+              <path d="M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z" fill="url(#homeAurLow)" />
+              <path d="M39 42L67 54L39 66Z" fill="#0A0B10" />
             </svg>
           </span>
           <span>__BRAND__</span>
@@ -1821,6 +1898,7 @@
         </a>
         <nav class="top-nav" aria-label="Primary">
           <a href="#updates">Latest Index</a>
+          <a href="#bot-guide">Telegram Bot</a>
           <a href="#system">System</a>
         </nav>
         <div class="top-right">
@@ -1851,9 +1929,9 @@
             </div>
             <h1 class="hero-title">Private Streaming, <span class="hero-accent">Zero Compromise.</span></h1>
             <p class="hero-desc hero-copy">
-              Native Android playback built on Media3 and Jellyfin FFmpeg, backed directly by your multi-bot MTProto
-              archive. Seekable 4K HDR streams, multi-audio MKV support, synced profiles, and direct APK delivery via
-              web or Telegram.
+              Type any movie name in our Telegram Bot to get instant Watch Online &amp; Download links, or send any
+              movie/series file to automatically add it to the AuroraPlay Android App — backed by Media3, Jellyfin
+              FFmpeg, and direct MTProto APK delivery.
             </p>
 
             <div class="cta-group hero-cta-anim">
@@ -1942,6 +2020,46 @@
         <div class="glass-panel feed-strip" id="feedStrip">__INITIAL_FEED_ROWS__</div>
       </section>
 
+      <section id="bot-guide" class="bot-guide-sec reveal-sec">
+        <div class="glass-panel bot-guide-wrap">
+          <div class="bot-guide-head">
+            <div>
+              <div class="spec-kicker">Telegram Bot &bull; Instant Search &amp; App Sync</div>
+              <h2>Find Movies in Seconds &amp; Auto-Add to AuroraPlay App</h2>
+              <div class="bot-guide-sub">Use the Telegram Bot directly in chat — search the indexed database by name or
+                send your own movie/series files so they automatically appear in the app.</div>
+            </div>
+            <div class="bot-guide-actions">
+              __GUIDE_DL_BTN__
+              __GUIDE_TG_BTN__
+            </div>
+          </div>
+          <div class="bot-guide-grid">
+            <div class="guide-step">
+              <div class="spec-kicker">Step 01 // Bot Search</div>
+              <h3>Type Any Movie Name</h3>
+              <p>Message any title (like <span class="code-inline">Dune</span> or <span class="code-inline">/search Iron
+                  Man</span>) in the bot. If it is in our library, you immediately receive Download &amp; Watch Online
+                links.</p>
+            </div>
+            <div class="guide-step">
+              <div class="spec-kicker">Step 02 // Auto-Index</div>
+              <h3>Send File &rarr; Auto-Added to App</h3>
+              <p>Send or forward any movie or series file (up to <span class="code-inline">4 GB</span>) to the bot —
+                instant links generate for you and the title is <strong>automatically added to the AuroraPlay
+                  App</strong>.</p>
+            </div>
+            <div class="guide-step">
+              <div class="spec-kicker">Step 03 // Android App</div>
+              <h3>Download AuroraPlay APK</h3>
+              <p>Install the signed Android <span class="code-inline">.apk</span> above or send <span
+                  class="code-inline">/app</span> in Telegram to stream with subtitles, Continue Watching, and automatic
+                in-app online updates.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section id="system" class="system-sec reveal-sec">
         <div class="glass-panel spec-rail">
           <div class="spec-col">
@@ -1958,10 +2076,11 @@
           </div>
           <div class="spec-col">
             <div class="spec-kicker">03 // Quick Connect</div>
-            <h3>Install &amp; Sign In</h3>
-            <p>Download the signed <span class="code-inline">.apk</span> above or send <span
-                class="code-inline">/app</span> in Telegram, allow unknown apps, and connect to <span
-                class="code-inline">__SERVER_ORIGIN__</span>.</p>
+            <h3>Install, Search &amp; Auto-Add</h3>
+            <p>Download the signed <span class="code-inline">.apk</span> or run <span class="code-inline">/app</span> in
+              Telegram. Connect to <span class="code-inline">__SERVER_ORIGIN__</span> — type movie names to search or
+              send files to auto-add to
+              the app.</p>
           </div>
         </div>
       </section>
@@ -1970,7 +2089,8 @@
     <footer>
       <div class="container footer-inner">
         <span>&copy; __YEAR__ __BRAND__ — Private Media Streaming System</span>
-        <span>Telegram Bot Command: <span class="code-inline">/app</span></span>
+        <span>Telegram Bot: Search by name &bull; Send files to auto-add &bull; <span
+            class="code-inline">/app</span></span>
       </div>
     </footer>
   </div>
@@ -1978,10 +2098,11 @@
   <div id="titleModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-box">
       <div class="modal-head">
-        <h3 id="modalTitle">AuroraFlix</h3>
+        <h3 id="modalTitle">AuroraPlay</h3>
         <button type="button" class="modal-close" id="modalCloseBtn" aria-label="Close">✕</button>
       </div>
-      <div class="modal-meta" id="modalMeta">Stream this title inside the AuroraFlix Android app.</div>
+      <div class="modal-meta" id="modalMeta">Stream in the AuroraPlay Android app, or type this title in our Telegram
+        Bot for direct Download &amp; Watch links.</div>
       <div class="modal-actions" id="modalActions">__MODAL_CTAS_HTML__</div>
     </div>
   </div>
@@ -1992,7 +2113,7 @@
     (function () {
       const root = document.documentElement;
       const metaTheme = document.getElementById('metaThemeColor');
-      const savedTheme = localStorage.getItem('auroraflix_home_theme_v2') || 'light';
+      const savedTheme = localStorage.getItem('auroraplay_home_theme_v1') || localStorage.getItem('auroraflix_home_theme_v2') || 'light';
       root.setAttribute('data-theme', savedTheme);
 
       const themeBtn = document.getElementById('themeToggleBtn');
@@ -2010,7 +2131,7 @@
         themeBtn.addEventListener('click', () => {
           const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
           root.setAttribute('data-theme', next);
-          localStorage.setItem('auroraflix_home_theme_v2', next);
+          localStorage.setItem('auroraplay_home_theme_v1', next);
           updateThemeIcon();
         });
       }
@@ -2071,8 +2192,8 @@
         const yr = item.year ? ` (${item.year})` : '';
         const tp = item.media_type === 'series' ? 'TV Series' : 'Movie';
         const ql = item.quality_label ? ` • ${item.quality_label}` : '';
-        modalTitle.textContent = (item.title || 'AuroraFlix') + yr;
-        modalMeta.textContent = `${tp}${ql} — Download AuroraFlix to stream this title directly from ${serverOrigin}.`;
+        modalTitle.textContent = (item.title || 'AuroraPlay') + yr;
+        modalMeta.textContent = `${tp}${ql} — Download AuroraPlay to stream this title directly from ${serverOrigin}.`;
         modal.classList.add('open');
       }
 
@@ -2337,7 +2458,7 @@
           bgImg.classList.add('swapping');
         }
         if (spotTitleEl) {
-          spotTitleEl.textContent = item.year ? `${item.title} (${item.year})` : (item.title || 'AuroraFlix');
+          spotTitleEl.textContent = item.year ? `${item.title} (${item.year})` : (item.title || 'AuroraPlay');
         }
         if (spotMetaEl) {
           const parts = [item.media_type === 'series' ? 'TV Series' : 'Movie'];

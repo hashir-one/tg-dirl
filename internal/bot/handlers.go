@@ -70,12 +70,16 @@ type Handler struct {
 	nodes    *state.NodePool
 	db       BotDatabase
 	catalog  CatalogIndexer
+	searcher CatalogSearcher
 
-	limitersMu   sync.Mutex
-	limiters     *lru.Cache[int64, *rate.Limiter]
-	lastRateLim  int
-	broadcasting atomic.Bool
-	apkPublishSF singleflight.Group
+	limitersMu    sync.Mutex
+	limiters      *lru.Cache[int64, *rate.Limiter]
+	lastRateLim   int
+	searchMu      sync.Mutex
+	searchSeq     uint64
+	searchQueries *lru.Cache[string, string]
+	broadcasting  atomic.Bool
+	apkPublishSF  singleflight.Group
 }
 
 // AttachDB enables persistent user directory, bans, and broadcast support on Handler.
@@ -85,10 +89,23 @@ func (h *Handler) AttachDB(database BotDatabase) {
 	}
 }
 
-// AttachCatalog enables automatic LOG_CHANNEL indexing, cross-user dedup, and /sync backfill.
+// AttachCatalog enables automatic LOG_CHANNEL indexing, cross-user dedup, /sync backfill,
+// and in-bot catalog search when the attached catalog service implements CatalogSearcher.
 func (h *Handler) AttachCatalog(c CatalogIndexer) {
 	if h != nil {
 		h.catalog = c
+		if cs, ok := c.(CatalogSearcher); ok {
+			h.searcher = cs
+		} else {
+			h.searcher = nil
+		}
+	}
+}
+
+// AttachSearcher sets a CatalogSearcher explicitly (helpful for testing or read-only search).
+func (h *Handler) AttachSearcher(cs CatalogSearcher) {
+	if h != nil {
+		h.searcher = cs
 	}
 }
 
@@ -190,6 +207,12 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 			return h.handleSyncCommand(ctx, senderID, text, e, u)
 		case "/broadcast":
 			return h.handleBroadcastCommand(ctx, senderID, msg, e, u)
+		case "/search":
+			if h.cfg.IsMaintenanceMode() && !h.cfg.IsOwner(senderID) {
+				_, _ = h.replySender(e, u).Text(ctx, "🛠 Bot is currently in maintenance mode. Please try again shortly.")
+				return nil
+			}
+			return h.handleSearchCommand(ctx, senderID, text, e, u)
 		case "/link":
 			if h.cfg.IsMaintenanceMode() && !h.cfg.IsOwner(senderID) {
 				_, _ = h.replySender(e, u).Text(ctx, "🛠 Bot is currently in maintenance mode. Please try again shortly.")
@@ -201,16 +224,11 @@ func (h *Handler) onNewMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 
 	if msg.Media == nil {
 		if isPrivate && text != "" {
-			_, _ = h.replySender(e, u).NoWebpage().StyledText(ctx,
-				styling.Bold("⚡ Send Media to Link"),
-				styling.Plain("\n\nSend or forward any "),
-				styling.Bold("file, video, audio, or photo"),
-				styling.Plain(" (up to "),
-				styling.Bold("4 GB"),
-				styling.Plain(") and I'll return high-speed Watch, Stream & FDM/1DM/IDM links.\n\nUse "),
-				styling.BotCommand("/help"),
-				styling.Plain(" for commands."),
-			)
+			if h.cfg.IsMaintenanceMode() && !h.cfg.IsOwner(senderID) {
+				_, _ = h.replySender(e, u).Text(ctx, "🛠 Bot is currently in maintenance mode. Active downloads continue uninterrupted; search and new links will resume shortly.")
+				return nil
+			}
+			return h.handlePlainTextMessage(ctx, senderID, text, e, u)
 		}
 		return nil
 	}
@@ -310,8 +328,9 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 		styling.Plain("\n\n"),
 		styling.Blockquote(quote.String(), false),
 		styling.Plain("\n\n"),
-		styling.Bold("Commands"),
-		styling.Plain("\n• "), styling.BotCommand("/app"), styling.Plain(" — Download AuroraFlix Android app (APK)"),
+		styling.Bold("Commands & Features"),
+		styling.Plain("\n• "), styling.Bold("Type any movie name"), styling.Plain(" or "), styling.BotCommand("/search"), styling.Plain(" — Find movies/series in DB & get Watch/Download links"),
+		styling.Plain("\n• "), styling.BotCommand("/app"), styling.Plain(" — Download AuroraPlay Android app (APK)"),
 		styling.Plain("\n• "), styling.BotCommand("/ping"), styling.Plain(" — Latency & worker health"),
 		styling.Plain("\n• "), styling.BotCommand("/filestats"), styling.Plain(" — File & transfer summary"),
 		styling.Plain("\n• "), styling.BotCommand("/link"), styling.Plain(" — Reply to media ("), styling.Code("/link 5"), styling.Plain(" up to 25)"),
@@ -332,7 +351,7 @@ func (h *Handler) buildStartStyled(senderID int64) []styling.StyledTextOption {
 			styling.BotCommand("/broadcast"),
 		)
 	}
-	opts = append(opts, styling.Plain("\n\nSend or forward any file, video, audio, or photo to generate links."))
+	opts = append(opts, styling.Plain("\n\n📤 "), styling.Bold("Auto-Add to App: "), styling.Plain("Send or forward any file, video, or audio to generate links — video titles are automatically added to the AuroraPlay App!"))
 	return opts
 }
 
@@ -422,27 +441,46 @@ func (h *Handler) buildStatsStyled(ctx context.Context) []styling.StyledTextOpti
 	if h.nodes != nil {
 		remotes := h.nodes.Statuses()
 		if len(remotes) > 0 {
-			opts = append(opts,
-				styling.Plain("\n\n"),
-				styling.Bold(fmt.Sprintf("🛰 Remote Worker Nodes (%s)", ci.RoutingMode)),
-			)
-			for _, rn := range remotes {
-				shortURL := strings.TrimPrefix(strings.TrimPrefix(rn.URL, "https://"), "http://")
-				if rn.Healthy {
-					opts = append(opts,
-						styling.Plain("\n• 🟢 "),
-						styling.Code(shortURL),
-						styling.Plain(fmt.Sprintf(" — %dms • %d %s • %d active",
-							rn.LatencyMS, rn.BotWorkers, pluralWord(rn.BotWorkers, "bot", "bots"), rn.ActiveStreams)),
-					)
-				} else {
-					opts = append(opts,
-						styling.Plain("\n• 🔴 "),
-						styling.Code(shortURL),
-						styling.Plain(fmt.Sprintf(" — offline (%s)", rn.Error)),
-					)
+			appendRemoteGroup := func(title string, nodes []state.RemoteNodeStatus) {
+				if len(nodes) == 0 {
+					return
+				}
+				opts = append(opts,
+					styling.Plain("\n\n"),
+					styling.Bold(title),
+				)
+				for _, rn := range nodes {
+					shortURL := strings.TrimPrefix(strings.TrimPrefix(rn.URL, "https://"), "http://")
+					if rn.Healthy {
+						streamTxt := fmt.Sprintf("%d active", rn.ActiveStreams)
+						if rn.MaxConcurrentStreams > 0 {
+							streamTxt = fmt.Sprintf("%d/%d active", rn.ActiveStreams, rn.MaxConcurrentStreams)
+						}
+						opts = append(opts,
+							styling.Plain("\n• 🟢 "),
+							styling.Code(shortURL),
+							styling.Plain(fmt.Sprintf(" — %dms • %d %s • %s",
+								rn.LatencyMS, rn.BotWorkers, pluralWord(rn.BotWorkers, "bot", "bots"), streamTxt)),
+						)
+					} else {
+						opts = append(opts,
+							styling.Plain("\n• 🔴 "),
+							styling.Code(shortURL),
+							styling.Plain(fmt.Sprintf(" — offline (%s)", rn.Error)),
+						)
+					}
 				}
 			}
+			var tier1, tier2 []state.RemoteNodeStatus
+			for _, rn := range remotes {
+				if rn.Tier == state.NodeTierStreamApp {
+					tier1 = append(tier1, rn)
+				} else {
+					tier2 = append(tier2, rn)
+				}
+			}
+			appendRemoteGroup(fmt.Sprintf("🎬 Tier-1 App Stream Nodes (overflow @ %d%%)", h.cfg.GetStreamOverflowPct()), tier1)
+			appendRemoteGroup(fmt.Sprintf("🛰 Tier-2 Download & Overflow Nodes (%s)", ci.RoutingMode), tier2)
 		}
 	}
 	return opts
@@ -584,7 +622,7 @@ func (h *Handler) handleSyncCommand(ctx context.Context, senderID int64, text st
 	if full {
 		modeLabel = "full"
 	}
-	_, _ = h.replySender(e, u).Textf(ctx, "🔄 Running %s LOG_CHANNEL sync for AuroraFlix catalog...", modeLabel)
+	_, _ = h.replySender(e, u).Textf(ctx, "🔄 Running %s LOG_CHANNEL sync for AuroraPlay catalog...", modeLabel)
 
 	sCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -602,7 +640,7 @@ func (h *Handler) handleSyncCommand(ctx context.Context, senderID int64, text st
 	fmt.Fprintf(&card, "📌 Highest Msg ID: %d", sum.MaxMsgID)
 
 	_, err = h.replySender(e, u).NoWebpage().StyledText(ctx,
-		styling.Bold("✅ AuroraFlix Catalog Synced"),
+		styling.Bold("✅ AuroraPlay Catalog Synced"),
 		styling.Plain("\n\n"),
 		styling.Blockquote(card.String(), false),
 	)
@@ -921,9 +959,22 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 		}
 	}
 
-	token, err := h.signer.Sign(logMsgID, h.cfg.GetLinkTTL())
+	link, err := h.buildGeneratedLink(meta.ChannelID, logMsgID, meta, senderID, true)
+	return link, "", err
+}
+
+func (h *Handler) buildGeneratedLink(channelID int64, logMsgID int, meta *tginternal.FileMeta, senderID int64, recordRecent bool) (*generatedLink, error) {
+	var (
+		token string
+		err   error
+	)
+	if channelID > 0 {
+		token, err = h.signer.SignForChannel(channelID, logMsgID, h.cfg.GetLinkTTL())
+	} else {
+		token, err = h.signer.Sign(logMsgID, h.cfg.GetLinkTTL())
+	}
 	if err != nil {
-		return nil, "", fmt.Errorf("sign token: %w", err)
+		return nil, fmt.Errorf("sign token: %w", err)
 	}
 
 	baseURL := h.cfg.GetBaseURL()
@@ -934,7 +985,7 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 
 	tierLabel := h.clusterInfo().EngineLabel
 
-	if h.state != nil {
+	if recordRecent && h.state != nil {
 		h.state.RecordFile(state.RecentFile{
 			MsgID:       logMsgID,
 			Token:       token,
@@ -973,7 +1024,7 @@ func (h *Handler) createLinkForMessage(ctx context.Context, senderID int64, msg 
 		MetaURL:            metaURL,
 		MirrorDownloadURLs: mirrorURLs,
 		TierLabel:          tierLabel,
-	}, "", nil
+	}, nil
 }
 
 func (h *Handler) buildMediaReply(res *generatedLink) ([]styling.StyledTextOption, tg.ReplyMarkupClass) {
@@ -1033,13 +1084,15 @@ func (h *Handler) buildMediaReply(res *generatedLink) ([]styling.StyledTextOptio
 			textOpts = append(textOpts, styling.TextURL(fmt.Sprintf("Mirror %d", idx+1), mu))
 		}
 	}
+	textOpts = append(textOpts,
+		styling.Plain("\n\n✨ "),
+		styling.Italic("Auto-Index: Movie & series files sent here are automatically added to the AuroraPlay App! Type any movie name to search."),
+	)
 
 	baseURL := h.cfg.GetBaseURL()
-	var replyMarkup tg.ReplyMarkupClass
+	var rows []tg.KeyboardInlineButtonRow
 	// Telegram rejects non-HTTPS URLs inside KeyboardButtonURL with BUTTON_URL_INVALID.
 	if strings.HasPrefix(baseURL, "https://") {
-		var rows []tg.KeyboardInlineButtonRow
-
 		var row1 []tg.KeyboardInlineButton
 		if len(res.DownloadURL) <= maxCopyButtonTextLen {
 			row1 = append(row1, markup.Copy("📋 Copy Download", res.DownloadURL, markup.StyleBgPrimary()))
@@ -1072,10 +1125,12 @@ func (h *Handler) buildMediaReply(res *generatedLink) ([]styling.StyledTextOptio
 		if len(row3) > 0 {
 			rows = append(rows, markup.InlineButtonRow(row3...))
 		}
-		replyMarkup = markup.InlineKeyboard(rows...)
 	}
+	rows = append(rows, markup.InlineButtonRow(
+		markup.Callback("📲 Download AuroraPlay App", []byte(callbackAppDownload), markup.StyleBgPrimary()),
+	))
 
-	return textOpts, replyMarkup
+	return textOpts, markup.InlineKeyboard(rows...)
 }
 
 func (h *Handler) processMediaMessage(ctx context.Context, senderID int64, msg *tg.Message, e tg.Entities, u *tg.UpdateNewMessage) error {

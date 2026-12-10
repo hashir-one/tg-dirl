@@ -87,6 +87,9 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 	fs := &fakeRangeStreamer{payload: payload}
 	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: meta}, fs, func() bool { return true })
 	srv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
+	srv.AttachBotUsernameFn(func() string { return "AuroraPlayBot" })
+	cfg.AppAPKURL = "https://example.test/files/auroraplay.apk"
+	cfg.AppVersion = "1.0.6"
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -119,6 +122,9 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 		`id="speedBtn"`,
 		`VLC Player`,
 		`MX Player Pro`,
+		`Download AuroraPlay App (v1.0.6)`,
+		`Search &amp; Upload via @AuroraPlayBot`,
+		`automatically be added to the AuroraPlay App`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected %q in redesigned /watch output", want)
@@ -722,7 +728,7 @@ func TestDynamicSSOAndStealthAdminPanel(t *testing.T) {
 	}
 }
 
-func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
+func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &config.Config{
 		Port:       "0",
@@ -741,7 +747,7 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 			{Title: "Interstellar", MediaType: "movie", Year: 2014, QualityLabel: "2160p", PosterURL: "https://image.tmdb.org/t/p/w342/i.jpg", UpdatedAt: time.Now().Add(-4 * time.Minute)},
 		},
 	})
-	srv.AttachBotUsernameFn(func() string { return "AuroraFlixTestBot" })
+	srv.AttachBotUsernameFn(func() string { return "AuroraPlayTestBot" })
 	srv.AttachAPKPublisher(&fakeAPKPub{msgID: 9012})
 
 	ts := httptest.NewServer(srv.Handler())
@@ -764,7 +770,7 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 	mw := multipart.NewWriter(&formBuf)
 	_ = mw.WriteField("version", "1.0.5")
 	_ = mw.WriteField("release_notes", "Obsidian Gold release build")
-	fw, _ := mw.CreateFormFile("apk", "AuroraFlix-release.apk")
+	fw, _ := mw.CreateFormFile("apk", "AuroraPlay-release.apk")
 	_, _ = fw.Write(apkPayload)
 	_ = mw.Close()
 
@@ -781,11 +787,11 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 	if upRes.StatusCode != http.StatusOK || !strings.Contains(string(upBody), `"msg_id":9012`) {
 		t.Fatalf("APK upload failed: status=%d body=%s", upRes.StatusCode, string(upBody))
 	}
-	if _, statErr := os.Stat(filepath.Join(tmpDir, "auroraflix.apk")); statErr != nil {
-		t.Fatalf("expected saved auroraflix.apk in DataDir: %v", statErr)
+	if _, statErr := os.Stat(filepath.Join(tmpDir, "auroraplay.apk")); statErr != nil {
+		t.Fatalf("expected saved auroraplay.apk in DataDir: %v", statErr)
 	}
 
-	// Browser HTML GET / shows AuroraFlix showcase, public stats, Telegram deep link, APK link, and ZERO admin references.
+	// Browser HTML GET / shows AuroraPlay showcase, public stats, Telegram deep link, APK link, and ZERO admin references.
 	htmlReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
 	htmlReq.Header.Set("Accept", "text/html,application/xhtml+xml")
 	htmlRes, err := ts.Client().Do(htmlReq)
@@ -798,7 +804,7 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 	if strings.Contains(htmlStr, "/admin") || strings.Contains(htmlStr, "/ops") || strings.Contains(htmlStr, "/sso") {
 		t.Fatalf("public homepage leaked admin/SSO route!")
 	}
-	for _, want := range []string{"14,820", "3,140", "550,258", "Interstellar", "2160p", "https://t.me/AuroraFlixTestBot?start=app", "/download/auroraflix.apk", "v1.0.5"} {
+	for _, want := range []string{"14,820", "3,140", "550,258", "Interstellar", "2160p", "https://t.me/AuroraPlayTestBot?start=app", "/download/auroraplay.apk", "v1.0.5"} {
 		if !strings.Contains(htmlStr, want) {
 			t.Fatalf("expected %q in public landing HTML", want)
 		}
@@ -815,8 +821,25 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 		t.Fatalf("unexpected /api/public/updates response: status=%d body=%s", updRes.StatusCode, string(updRaw))
 	}
 
+	// Verify /api/app/info exposes uncacheable release metadata for in-app OTA updater.
+	infoRes, err := ts.Client().Get(ts.URL + "/api/app/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoRaw, _ := io.ReadAll(infoRes.Body)
+	_ = infoRes.Body.Close()
+	if infoRes.StatusCode != http.StatusOK || infoRes.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 200 + Cache-Control no-store on /api/app/info, got status=%d cc=%q", infoRes.StatusCode, infoRes.Header.Get("Cache-Control"))
+	}
+	infoStr := string(infoRaw)
+	for _, want := range []string{`"app_version":"1.0.5"`, `/download/auroraplay.apk`, `"release_notes":"Obsidian Gold release build"`, `"apk_sha256":"`} {
+		if !strings.Contains(infoStr, want) {
+			t.Fatalf("expected %q in /api/app/info response: %s", want, infoStr)
+		}
+	}
+
 	// Download APK endpoint supports full file + HTTP 206 Partial Content + Android MIME type.
-	dlReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/download/auroraflix.apk", nil)
+	dlReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/download/auroraplay.apk", nil)
 	dlReq.Header.Set("Range", "bytes=0-15")
 	dlRes, err := ts.Client().Do(dlReq)
 	if err != nil {
@@ -828,5 +851,16 @@ func TestAuroraFlixPublicHomeAndAPKDelivery(t *testing.T) {
 		dlRes.Header.Get("Content-Type") != "application/vnd.android.package-archive" ||
 		!bytes.Equal(dlChunk, apkPayload[:16]) {
 		t.Fatalf("unexpected Range APK download response: status=%d ct=%q len=%d", dlRes.StatusCode, dlRes.Header.Get("Content-Type"), len(dlChunk))
+	}
+
+	// Legacy /download/auroraflix.apk compatibility alias continues returning 200 OK.
+	legacyRes, err := ts.Client().Get(ts.URL + "/download/auroraflix.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBody, _ := io.ReadAll(legacyRes.Body)
+	_ = legacyRes.Body.Close()
+	if legacyRes.StatusCode != http.StatusOK || !bytes.Equal(legacyBody, apkPayload) {
+		t.Fatalf("expected legacy /download/auroraflix.apk alias 200 OK full payload, got status=%d len=%d", legacyRes.StatusCode, len(legacyBody))
 	}
 }

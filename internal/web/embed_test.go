@@ -41,6 +41,9 @@ func TestRenderWatchHTMLVariantsAndEscaping(t *testing.T) {
 			t.Fatalf("expected %q in archive watch output", want)
 		}
 	}
+	if !strings.Contains(audioHTML, `send any movie/series file to the bot`) {
+		t.Fatalf("expected bot auto-add & search tip in watch output")
+	}
 	if strings.Contains(zipHTML, `Open in External Player`) {
 		t.Fatalf("archive watch output should not render video external players card")
 	}
@@ -52,10 +55,10 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		StatusText:     "Cluster Online",
 		IsOnline:       true,
 		ServerOrigin:   "https://oracle.hxdev.in",
-		BotUsername:    "AuroraFlixBot",
-		TelegramBotURL: "https://t.me/AuroraFlixBot?start=app",
+		BotUsername:    "AuroraPlayBot",
+		TelegramBotURL: "https://t.me/AuroraPlayBot?start=app",
 		AppVersion:     "1.0.0",
-		APKDownloadURL: "/download/auroraflix.apk",
+		APKDownloadURL: "/download/auroraplay.apk",
 		APKSizeText:    "27.2 MB",
 		APKSHA256:      "abc123def4567890fedcba",
 		ReleaseNotes:   `Glossy Gold <img onerror=alert(1)> release`,
@@ -86,10 +89,11 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 	if strings.Contains(rendered, "/admin") || strings.Contains(rendered, "/ops") || strings.Contains(rendered, "/sso/") {
 		t.Fatalf("public home HTML must never contain admin or SSO paths")
 	}
+	collapsed := strings.Join(strings.Fields(rendered), " ")
 	for _, want := range []string{
-		"Download AuroraFlix APK",
+		"Download AuroraPlay APK",
 		"v1.0.0 &bull; 27.2 MB",
-		"https://t.me/AuroraFlixBot?start=app",
+		"https://t.me/AuroraPlayBot?start=app",
 		"14,820",
 		"3,140",
 		"550,258",
@@ -100,8 +104,12 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		"goldSweep",
 		"glass-panel",
 		`data-theme="light"`,
+		`id="bot-guide"`,
+		"Type Any Movie Name",
+		"automatically added to the AuroraPlay App",
+		"Open @AuroraPlayBot",
 	} {
-		if !strings.Contains(rendered, want) {
+		if !strings.Contains(rendered, want) && !strings.Contains(collapsed, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)
 		}
 	}

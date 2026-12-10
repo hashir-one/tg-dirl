@@ -32,6 +32,20 @@ func TestNilStoreSafety(t *testing.T) {
 	}
 }
 
+func TestNormalizeSearchQuery(t *testing.T) {
+	cases := map[string]string{
+		"  Spider-Man: No Way Home ": "spider man no way home",
+		"Schindler's List (1993)":    "schindlers list 1993",
+		"Dune.Part.Two":              "dune part two",
+		"":                           "",
+	}
+	for in, want := range cases {
+		if got := normalizeSearchQuery(in); got != want {
+			t.Fatalf("normalizeSearchQuery(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestPostgresIntegrationWhenConfigured(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {

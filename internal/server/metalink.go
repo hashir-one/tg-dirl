@@ -61,6 +61,10 @@ func (s *Server) handleMetalink(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if s.cfg.IsStreamAppOnly() {
+		writeNoStoreError(w, "Metalink downloads are disabled on this AuroraPlay stream node.", http.StatusForbidden)
+		return
+	}
 
 	token := r.PathValue("token")
 	meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Metalink has expired.", "Invalid download token.")

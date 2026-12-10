@@ -5,14 +5,19 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Vault Hex Bezel Silhouette (evenOdd ring for Android 13+ Material You theming) -->
+    <!-- Upper Aurora Ribbon Wing -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M26,28 C44,16 66,24 85,48 C70,40 50,35 34,42 Z" />
+
+    <!-- Sculpted Play Delta with Negative Space Inner Core -->
     <path
         android:fillColor="#000000"
         android:fillType="evenOdd"
-        android:pathData="M54,23.5 L80.5,38.8 L80.5,69.2 L54,84.5 L27.5,69.2 L27.5,38.8 Z M54,29.5 L75.3,41.8 L75.3,66.2 L54,78.5 L32.7,66.2 L32.7,41.8 Z" />
+        android:pathData="M34,31 L84,54 L34,77 C39,63 39,45 34,31 Z M39,42 L67,54 L39,66 Z" />
 
-    <!-- Centered Play Prism Core -->
+    <!-- Lower Folding Ribbon -->
     <path
         android:fillColor="#000000"
-        android:pathData="M45.5,38.8 L70.8,54 L45.5,69.2 Z" />
+        android:pathData="M26,80 C44,92 66,84 85,60 C70,68 50,73 34,66 Z" />
 </vector>

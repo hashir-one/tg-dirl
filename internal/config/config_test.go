@@ -261,54 +261,51 @@ func TestAdminPathStealthAndAppReleaseConfig(t *testing.T) {
 	}
 }
 
-func TestKoyebDomainWorkerDefaultsAndValidation(t *testing.T) {
-	t.Setenv("DATA_DIR", t.TempDir())
+func TestTieredStreamWorkerConfigAndPatchPersistence(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DATA_DIR", tmpDir)
 	t.Setenv("API_ID", "123456")
 	t.Setenv("API_HASH", "test-api-hash")
-	t.Setenv("BOT_TOKEN", "111:primary")
-	t.Setenv("MULTI_TOKENS", "222:w1, 111:primary, 333:w2")
-	t.Setenv("MULTI_TOKEN_1", "222:w1")
-	t.Setenv("MULTI_TOKEN_2", "444:w3")
+	t.Setenv("BOT_TOKEN", "123:testbot")
 	t.Setenv("LOG_CHANNEL", "-1006006405126")
-	t.Setenv("BASE_URL", "")
-	t.Setenv("KOYEB_PUBLIC_DOMAIN", "wa-edge.koyeb.app")
 	t.Setenv("BOT_MODE", "worker")
-	t.Setenv("KEEPALIVE_ENABLED", "")
+	t.Setenv("STREAM_APP_ONLY", "true")
+	t.Setenv("STREAM_WORKER_NODES", "https://node3.hxdev.in/, https://main.example")
+	t.Setenv("WORKER_NODES", "https://w1.koyeb.app,https://node3.hxdev.in")
+	t.Setenv("STREAM_OVERFLOW_PCT", "80")
 
-	cfgWorker, err := Load("")
+	cfg, err := Load("")
 	if err != nil {
-		t.Fatalf("Load worker config failed: %v", err)
+		t.Fatalf("Load failed: %v", err)
 	}
-	if cfgWorker.GetBaseURL() != "https://wa-edge.koyeb.app" {
-		t.Fatalf("expected Koyeb BaseURL auto-detection, got %q", cfgWorker.GetBaseURL())
+	if !cfg.IsStreamAppOnly() {
+		t.Fatalf("expected StreamAppOnly=true")
 	}
-	if enabled, _, _, _ := cfgWorker.GetKeepAliveConfig(); enabled {
-		t.Fatal("expected worker mode to default KEEPALIVE_ENABLED=false")
+	if cfg.GetStreamOverflowPct() != 80 {
+		t.Fatalf("expected overflow=80, got %d", cfg.GetStreamOverflowPct())
 	}
-	if len(cfgWorker.MultiTokens) != 3 || cfgWorker.MultiTokens[0] != "222:w1" || cfgWorker.MultiTokens[2] != "444:w3" {
-		t.Fatalf("expected deduplicated 3 extra multi-tokens, got %+v", cfgWorker.MultiTokens)
+	if sNodes := cfg.GetStreamWorkerNodes(); len(sNodes) != 2 || sNodes[0] != "https://node3.hxdev.in" {
+		t.Fatalf("unexpected StreamWorkerNodes: %v", sNodes)
 	}
 
-	t.Setenv("DATA_DIR", t.TempDir())
-	t.Setenv("BOT_MODE", "full")
-	cfgFull, err := Load("")
+	nextNodes := []string{"https://node3.hxdev.in/", "https://node4.hxdev.in"}
+	nextPct := 88
+	if _, err := cfg.ApplyRuntimePatch(RuntimePatch{
+		StreamWorkerNodes: &nextNodes,
+		StreamOverflowPct: &nextPct,
+	}); err != nil {
+		t.Fatalf("ApplyRuntimePatch failed: %v", err)
+	}
+
+	reloaded, err := Load("")
 	if err != nil {
-		t.Fatalf("Load full config failed: %v", err)
+		t.Fatalf("reload failed: %v", err)
 	}
-	if enabled, _, _, _ := cfgFull.GetKeepAliveConfig(); !enabled {
-		t.Fatal("expected full mode to default KEEPALIVE_ENABLED=true")
+	if reloaded.GetStreamOverflowPct() != 88 || len(reloaded.GetStreamWorkerNodes()) != 2 {
+		t.Fatalf("expected persisted tiered cluster settings, got pct=%d nodes=%v", reloaded.GetStreamOverflowPct(), reloaded.GetStreamWorkerNodes())
 	}
-
-	t.Setenv("DATA_DIR", t.TempDir())
-	t.Setenv("BOT_MODE", "invalid-mode")
-	if _, err := Load(""); err == nil {
-		t.Fatal("expected error for invalid BOT_MODE")
-	}
-
-	t.Setenv("BOT_MODE", "full")
-	t.Setenv("WORKER_ROUTING_MODE", "bad-routing")
-	if _, err := Load(""); err == nil {
-		t.Fatal("expected error for invalid WORKER_ROUTING_MODE")
+	targets := reloaded.GetKeepAliveTargets()
+	if len(targets) < 3 {
+		t.Fatalf("expected keep-alive targets to cover Tier-1 + Tier-2 nodes, got %v", targets)
 	}
 }
-

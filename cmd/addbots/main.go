@@ -1,4 +1,4 @@
-// Command addbots promotes your AuroraFlix primary + MULTI_TOKENS worker bots
+// Command addbots promotes your AuroraPlay primary + MULTI_TOKENS worker bots
 // as Admins in any private Telegram channel in one command.
 //
 // First run prompts once for your Telegram phone number, login OTP (and optional 2FA password)
@@ -53,7 +53,15 @@ func defaultSessionPath() string {
 	if err != nil || dir == "" {
 		dir = os.TempDir()
 	}
-	return filepath.Join(dir, "auroraflix", "addbots.session.json")
+	primary := filepath.Join(dir, "auroraplay", "addbots.session.json")
+	if _, statErr := os.Stat(primary); statErr == nil {
+		return primary
+	}
+	legacy := filepath.Join(dir, "auroraflix", "addbots.session.json")
+	if _, statErr := os.Stat(legacy); statErr == nil {
+		return legacy
+	}
+	return primary
 }
 
 func main() {
@@ -647,7 +655,7 @@ func promoteBots(ctx context.Context, api *tg.Client, ch *tg.InputChannel, botUs
 	}
 
 	fmt.Printf("\nDone! %d / %d bot(s) are Admins on -100%d.\n", promoted, len(botUsernames), ch.ChannelID)
-	fmt.Printf("Now open AuroraFlix Admin Panel -> Settings -> Archive Channels and paste: -100%d\n", ch.ChannelID)
+	fmt.Printf("Now open AuroraPlay Admin Panel -> Settings -> Archive Channels and paste: -100%d\n", ch.ChannelID)
 	return nil
 }
 
@@ -683,7 +691,7 @@ func editAdminWithBackoff(ctx context.Context, api *tg.Client, ch *tg.InputChann
 		UserID:      &tg.InputUser{UserID: user.ID, AccessHash: user.AccessHash},
 		AdminRights: rights,
 	}
-	req.SetRank("AuroraFlix")
+	req.SetRank("AuroraPlay")
 	req.SetFlags()
 
 	for attempt := 0; attempt < 4; attempt++ {

@@ -1,10 +1,10 @@
 .env
 .env.*
 !.env.example
-data/
+!deploy/node3/.env.node3.example
+/data/
 sessions/
-dist/
-bin/
+/dist/
 *.session.json
 *.exe
 *.jks

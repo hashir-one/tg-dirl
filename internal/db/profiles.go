@@ -12,7 +12,7 @@ import (
 
 const maxProfilesPerAccount = 5
 
-// UserProfile represents a Netflix-style viewer profile under an AuroraFlix account.
+// UserProfile represents a Netflix-style viewer profile under an AuroraPlay account.
 type UserProfile struct {
 	ID           int64     `json:"id"`
 	OwnerUserKey string    `json:"owner_user_key"`

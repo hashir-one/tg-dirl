@@ -164,8 +164,8 @@ object ClusterRangeMath {
 }
 
 /**
- * Rolling EWMA throughput + inflight-aware host selector for multi-worker chunk balancing.
- * Automatically penalizes stalled/degraded hosts and routes concurrent segments to fast workers.
+ * Rolling EWMA throughput + inflight-aware host selector with Tier-1 priority
+ * (dedicated AuroraPlay app stream nodes) and automatic Tier-2 overflow failover.
  */
 class MirrorHostSelector {
     data class HostStats(
@@ -176,29 +176,47 @@ class MirrorHostSelector {
         var consecutiveFailures: Int = 0,
     )
 
-    private val mirrorOrder = LinkedHashSet<String>()
+    private val tier1Order = LinkedHashSet<String>()
+    private val overflowOrder = LinkedHashSet<String>()
     private val stats = HashMap<String, HostStats>()
 
     @Synchronized
     fun setMirrors(origins: List<String>) {
-        mirrorOrder.clear()
-        for (raw in origins) {
+        setTieredMirrors(tier1Origins = emptyList(), overflowOrigins = origins)
+    }
+
+    @Synchronized
+    fun setTieredMirrors(tier1Origins: List<String>, overflowOrigins: List<String>) {
+        tier1Order.clear()
+        overflowOrder.clear()
+        for (raw in tier1Origins) {
             val clean = ClusterRangeMath.extractOrigin(raw) ?: continue
-            mirrorOrder.add(clean)
-            stats.getOrPut(clean) { HostStats(clean, ewmaBps = 2_800_000.0) }
+            tier1Order.add(clean)
+            stats.getOrPut(clean) { HostStats(clean, ewmaBps = 3_400_000.0) }
+        }
+        for (raw in overflowOrigins) {
+            val clean = ClusterRangeMath.extractOrigin(raw) ?: continue
+            if (clean in tier1Order) continue
+            overflowOrder.add(clean)
+            stats.getOrPut(clean) { HostStats(clean, ewmaBps = 2_600_000.0) }
         }
     }
 
     @Synchronized
+    fun snapshotTier1Origins(): Set<String> = tier1Order.toSet()
+
+    @Synchronized
     fun addDiscoveredMirror(origin: String?) {
         val clean = origin?.let(ClusterRangeMath::extractOrigin) ?: return
-        mirrorOrder.add(clean)
+        if (clean in tier1Order || clean in overflowOrder) return
+        overflowOrder.add(clean)
         stats.getOrPut(clean) { HostStats(clean, ewmaBps = 2_600_000.0) }
     }
 
     @Synchronized
     fun snapshotOrigins(primaryOrigin: String?): List<String> {
-        val ordered = LinkedHashSet<String>(mirrorOrder)
+        val ordered = LinkedHashSet<String>(tier1Order)
+        ordered.addAll(overflowOrder)
         if (!primaryOrigin.isNullOrBlank()) {
             ordered.add(primaryOrigin)
         }
@@ -221,13 +239,27 @@ class MirrorHostSelector {
         if (all.isEmpty()) return null
 
         val nonExcluded = all.filterNot { it in excludeOrigins }.ifEmpty { all }
-        val healthy = nonExcluded.filter { origin ->
-            val st = stats[origin]
-            st == null || nowMs >= st.degradedUntilMs
-        }.ifEmpty { nonExcluded }
+        val healthyTier1 = tier1Order.filter { origin ->
+            origin !in excludeOrigins && (stats[origin]?.let { nowMs >= it.degradedUntilMs } ?: true)
+        }
+        val healthyTier2 = overflowOrder.filter { origin ->
+            origin !in excludeOrigins && (stats[origin]?.let { nowMs >= it.degradedUntilMs } ?: true)
+        }
 
-        val chosen = healthy.maxByOrNull { origin ->
-            val defaultBps = if (origin == primaryOrigin) 1_900_000.0 else 2_800_000.0
+        val candidatePool = when {
+            healthyTier1.isNotEmpty() -> healthyTier1
+            healthyTier2.isNotEmpty() -> healthyTier2
+            else -> nonExcluded.filter { origin ->
+                stats[origin]?.let { nowMs >= it.degradedUntilMs } ?: true
+            }.ifEmpty { nonExcluded }
+        }
+
+        val chosen = candidatePool.maxByOrNull { origin ->
+            val defaultBps = when {
+                origin in tier1Order -> 3_400_000.0
+                origin == primaryOrigin -> 1_900_000.0
+                else -> 2_600_000.0
+            }
             val st = stats.getOrPut(origin) { HostStats(origin, ewmaBps = defaultBps) }
             val penalty = if (nowMs < st.degradedUntilMs) 0.15 else 1.0
             (st.ewmaBps * penalty) / (1.0 + st.inflight.toDouble())
@@ -328,6 +360,10 @@ class ClusterRangeDataSource(
 
         fun setMirrorOrigins(origins: List<String>) {
             mirrorSelector.setMirrors(origins)
+        }
+
+        fun setTieredOrigins(tier1: List<String>, overflow: List<String>) {
+            mirrorSelector.setTieredMirrors(tier1, overflow)
         }
 
         fun clearCache() {
@@ -595,9 +631,24 @@ class ClusterRangeDataSource(
     }
 
     private fun ingestMirrorsFromResponse(resp: Response) {
-        val headerMirrors = ClusterRangeMath.parseMirrorHeader(resp.header("X-Aurora-Mirrors"))
-        if (headerMirrors.isNotEmpty()) {
-            factory.mirrorSelector.setMirrors(headerMirrors)
+        val tier1Hdr = ClusterRangeMath.parseMirrorHeader(resp.header("X-Aurora-Tier1-Mirrors").orEmpty())
+        val overflowHdr = ClusterRangeMath.parseMirrorHeader(resp.header("X-Aurora-Overflow-Mirrors").orEmpty())
+        val legacyHdr = ClusterRangeMath.parseMirrorHeader(resp.header("X-Aurora-Mirrors").orEmpty())
+        when {
+            tier1Hdr.isNotEmpty() || overflowHdr.isNotEmpty() -> {
+                val overflow = if (overflowHdr.isNotEmpty()) overflowHdr else legacyHdr.filterNot { it in tier1Hdr }
+                factory.mirrorSelector.setTieredMirrors(tier1Hdr, overflow)
+            }
+            legacyHdr.isNotEmpty() -> {
+                val knownTier1 = factory.mirrorSelector.snapshotTier1Origins()
+                val preservedTier1 = legacyHdr.filter { it in knownTier1 }
+                val rest = legacyHdr.filterNot { it in knownTier1 }
+                if (preservedTier1.isNotEmpty()) {
+                    factory.mirrorSelector.setTieredMirrors(preservedTier1, rest)
+                } else {
+                    factory.mirrorSelector.setMirrors(legacyHdr)
+                }
+            }
         }
         if (resp.priorResponse != null) {
             factory.mirrorSelector.addDiscoveredMirror(ClusterRangeMath.extractOrigin(resp.request.url.toString()))

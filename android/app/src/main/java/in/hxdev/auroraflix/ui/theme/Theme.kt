@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.sp
 import `in`.hxdev.auroraflix.data.local.THEME_GOLD
 
 @Composable
-fun AuroraFlixTheme(
+fun AuroraPlayTheme(
     themeId: String = THEME_GOLD,
     content: @Composable () -> Unit,
 ) {

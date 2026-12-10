@@ -1,5 +1,7 @@
 # tg-dirl — High-Speed Telegram File-to-Direct-Link Bot (Go)
 
+![CI](https://github.com/hashir-one/TG-DIRL/actions/workflows/ci-test.yml/badge.svg)
+
 `tg-dirl` converts Telegram files (documents, videos, audio, voice notes, animations, photos — **0 to 4 GB**) into fast direct HTTP links with full **RFC 9110 `Range` (`206 Partial Content`)**, `HEAD`, `ETag`, HTML5 Web Player (`/watch`), Admin Control Panel (`/admin`), and multi-connection pause/resume support for **IDM**, **FDM**, **Aria2**, **VLC**, **MX Player**, `curl`, and browsers.
 
 ## Architecture & Key Features

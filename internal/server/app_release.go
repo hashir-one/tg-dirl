@@ -40,7 +40,23 @@ func (s *Server) localAPKPath() string {
 	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, "auroraflix.apk")
+	primary := filepath.Join(dir, "auroraplay.apk")
+	if fi, err := os.Stat(primary); err == nil && !fi.IsDir() && fi.Size() > 0 {
+		return primary
+	}
+	legacy := filepath.Join(dir, "auroraflix.apk")
+	if fi, err := os.Stat(legacy); err == nil && !fi.IsDir() && fi.Size() > 0 {
+		return legacy
+	}
+	return primary
+}
+
+func (s *Server) localAPKWritePath() string {
+	dir := strings.TrimSpace(s.cfg.GetDataDir())
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "auroraplay.apk")
 }
 
 func (s *Server) inspectAPKAvailability() (config.AppReleaseInfo, bool, os.FileInfo) {
@@ -63,11 +79,11 @@ func (s *Server) inspectAPKAvailability() (config.AppReleaseInfo, bool, os.FileI
 func (s *Server) effectiveAPKFileName(rel config.AppReleaseInfo) string {
 	v := strings.TrimSpace(rel.Version)
 	if v != "" && !strings.EqualFold(v, "1.0.0") {
-		return tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraFlix-v%s.apk", v))
+		return tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraPlay-v%s.apk", v))
 	}
 	name := strings.TrimSpace(rel.FileName)
 	if name == "" {
-		return "AuroraFlix.apk"
+		return "AuroraPlay.apk"
 	}
 	return tgcrypto.SanitizeFilename(name)
 }
@@ -81,7 +97,7 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 
 	rel, available, _ := s.inspectAPKAvailability()
 	if !available {
-		writeNoStoreError(w, "AuroraFlix APK has not been published yet.", http.StatusNotFound)
+		writeNoStoreError(w, "AuroraPlay APK has not been published yet.", http.StatusNotFound)
 		return
 	}
 	dlName := s.effectiveAPKFileName(rel)
@@ -95,7 +111,7 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 				h.Set("Content-Type", "application/vnd.android.package-archive")
 				h.Set("Content-Disposition", tgcrypto.ContentDisposition("attachment", dlName))
 				h.Set("X-Content-Type-Options", "nosniff")
-				h.Set("Cache-Control", "public, max-age=300")
+				h.Set("Cache-Control", "public, max-age=60, must-revalidate")
 				http.ServeContent(w, r, dlName, fi.ModTime(), f)
 				return
 			}
@@ -113,7 +129,7 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 			writeNoStoreError(w, "Failed resolving APK package from storage.", http.StatusBadGateway)
 			return
 		}
-		if s.maybeRedirectWorker(w, r, meta, false) {
+		if s.maybeRedirectWorker(w, r, meta, false, false) {
 			return
 		}
 
@@ -127,7 +143,7 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Disposition", tgcrypto.ContentDisposition("attachment", dlName))
 		h.Set("ETag", etag)
 		h.Set("Last-Modified", meta.ModTime.UTC().Format(http.TimeFormat))
-		h.Set("Cache-Control", "public, no-transform, max-age=300")
+		h.Set("Cache-Control", "public, no-transform, max-age=60, must-revalidate")
 		h.Set("X-Content-Type-Options", "nosniff")
 
 		if MatchesIfNoneMatch(r.Header.Get("If-None-Match"), etag) {
@@ -184,11 +200,11 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, rel.URL, http.StatusFound)
 		return
 	}
-	writeNoStoreError(w, "AuroraFlix APK unavailable.", http.StatusNotFound)
+	writeNoStoreError(w, "AuroraPlay APK unavailable.", http.StatusNotFound)
 }
 
 func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Request) {
-	finalPath := s.localAPKPath()
+	finalPath := s.localAPKWritePath()
 	if finalPath == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "DATA_DIR is not configured"})
 		return
@@ -298,14 +314,14 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 		version = s.cfg.GetAppReleaseInfo().Version
 	}
 	if origName == "" || origName == "file.bin" {
-		origName = "AuroraFlix.apk"
+		origName = "AuroraPlay.apk"
 	}
 
 	msgID := s.cfg.GetAppReleaseInfo().MsgID
 	if s.apkPubFn != nil {
 		dlName := origName
 		if version != "" {
-			dlName = tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraFlix-v%s.apk", version))
+			dlName = tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraPlay-v%s.apk", version))
 		}
 		if syncedID, pubErr := s.apkPubFn.PublishAPKFromDisk(r.Context(), finalPath, dlName, version, written); pubErr != nil {
 			s.log.Warn("Uploaded APK to disk but failed LOG_CHANNEL sync", zap.Error(pubErr))
@@ -328,7 +344,7 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 	}
 
 	rel := s.cfg.GetAppReleaseInfo()
-	s.log.Info("AuroraFlix APK published via Admin UI",
+	s.log.Info("AuroraPlay APK published via Admin UI",
 		zap.String("version", rel.Version),
 		zap.Int64("size", rel.Size),
 		zap.Int("log_msg_id", rel.MsgID),

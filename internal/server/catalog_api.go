@@ -23,7 +23,7 @@ import (
 
 var reValidAppUsername = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,32}$`)
 
-// AppUserDatabase stores isolated watch-only AuroraFlix user accounts (no Admin access).
+// AppUserDatabase stores isolated watch-only AuroraPlay user accounts (no Admin access).
 type AppUserDatabase interface {
 	RegisterAppUser(ctx context.Context, username, displayName, passwordHash string) (string, error)
 	AuthenticateAppUser(ctx context.Context, username, password string, verifyHashFn func(pw, encoded string) bool) (string, string, bool, error)
@@ -46,7 +46,7 @@ func (s *Server) AttachAppDB(appDB AppUserDatabase) {
 	s.appDB = appDB
 }
 
-// CatalogProvider exposes AuroraFlix catalog browse, artwork, progress sync, and channel backfill.
+// CatalogProvider exposes AuroraPlay catalog browse, artwork, progress sync, and channel backfill.
 type CatalogProvider interface {
 	Home(ctx context.Context, userKey string) (*db.CatalogHomeData, error)
 	HomeScoped(ctx context.Context, userKey string, kidsOnly bool) (*db.CatalogHomeData, error)
@@ -135,6 +135,8 @@ type catalogHomeDTO struct {
 	ClusterWorkers   int               `json:"cluster_workers"`
 	ClusterNodes     []string          `json:"cluster_nodes,omitempty"`
 	MirrorURLs       []string          `json:"mirror_urls,omitempty"`
+	StreamTier1URLs  []string          `json:"stream_tier1_urls,omitempty"`
+	StreamOverflow   []string          `json:"stream_overflow_urls,omitempty"`
 	Featured         *catalogTitleDTO  `json:"featured,omitempty"`
 	ContinueWatching []catalogTitleDTO `json:"continue_watching"`
 	MyList           []catalogTitleDTO `json:"my_list"`
@@ -174,12 +176,13 @@ type catalogSeasonDTO struct {
 	Episodes []catalogEpisodeGroupDTO `json:"episodes"`
 }
 
-func (s *Server) handleAppInfo(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 	rel, available, _ := s.inspectAPKAvailability()
 	var apkDownloadURL string
 	if available {
-		apkDownloadURL = strings.TrimRight(s.cfg.GetBaseURL(), "/") + "/download/auroraflix.apk"
+		apkDownloadURL = s.requestBaseURL(r) + "/download/auroraplay.apk"
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"brand_name":       s.cfg.GetBrandName(),
@@ -419,15 +422,20 @@ func (s *Server) handleAppHome(w http.ResponseWriter, r *http.Request, auth appA
 	}
 
 	baseURL := s.requestBaseURL(r)
-	var mirrorURLs []string
+	var mirrorURLs, tier1URLs, tier2URLs []string
 	if s.nodes != nil {
-		mirrorURLs = s.nodes.HealthyMirrorURLs()
+		tier1URLs, tier2URLs = s.nodes.AppStreamMirrorTiers(s.cfg.GetStreamOverflowPct())
+		mirrorURLs = make([]string, 0, len(tier1URLs)+len(tier2URLs))
+		mirrorURLs = append(mirrorURLs, tier1URLs...)
+		mirrorURLs = append(mirrorURLs, tier2URLs...)
 	}
 	resp := catalogHomeDTO{
 		BrandName:        s.cfg.GetBrandName(),
 		ClusterWorkers:   s.totalClusterBots(),
 		ClusterNodes:     s.healthyClusterHostLabels(),
 		MirrorURLs:       mirrorURLs,
+		StreamTier1URLs:  tier1URLs,
+		StreamOverflow:   tier2URLs,
 		ContinueWatching: s.toTitleDTOs(baseURL, auth.RawToken, data.ContinueWatching),
 		MyList:           s.toTitleDTOs(baseURL, auth.RawToken, data.MyList),
 		RecentlyAdded:    s.toTitleDTOs(baseURL, auth.RawToken, data.RecentlyAdded),

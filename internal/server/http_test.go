@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -376,6 +377,174 @@ func TestHealthAndWorkerHTMLIncludeVersion(t *testing.T) {
 	rawHTML, _ := io.ReadAll(htmlResp.Body)
 	if !strings.Contains(string(rawHTML), "Build "+lbl) {
 		t.Fatalf("expected worker landing HTML to contain %q, got %s", "Build "+lbl, string(rawHTML))
+	}
+}
+
+func TestStreamAppOnlyEnforcementAndTieredIsolation(t *testing.T) {
+	payload := bytes.Repeat([]byte("A"), 2*1024*1024)
+	signer := tgcrypto.NewSigner([]byte("tiered-isolation-secret"))
+	tok, _ := signer.Sign(501, 0)
+	meta := &tginternal.FileMeta{
+		MsgID:    501,
+		FileName: "aurora_feature.mkv",
+		Size:     int64(len(payload)),
+		MimeType: "video/x-matroska",
+		ModTime:  time.Now().UTC(),
+		ETag:     `"tg-501"`,
+	}
+
+	// 1. Node 3 (STREAM_APP_ONLY=true): enforces /dl/ 403, /meta/ 403, browser /stream/ 403, allows AuroraPlay/ UA.
+	node3Cfg := &config.Config{
+		Port:                 "0",
+		BotMode:              "worker",
+		StreamAppOnly:        true,
+		MaxConcurrentStreams: 48,
+		MaxStreamsPerIP:      16,
+	}
+	node3Srv := NewServerWithStreamer(node3Cfg, zap.NewNop(), signer, &countingMetaLookup{meta: meta}, &fakeRangeStreamer{payload: payload}, func() bool { return true })
+	node3TS := httptest.NewServer(node3Srv.Handler())
+	defer node3TS.Close()
+
+	// Node 3 healthz reports max_concurrent_streams and node_role=stream_app.
+	hzResp, err := node3TS.Client().Get(node3TS.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hzPayload map[string]any
+	_ = json.NewDecoder(hzResp.Body).Decode(&hzPayload)
+	_ = hzResp.Body.Close()
+	if hzPayload["node_role"] != "stream_app" || int(hzPayload["max_concurrent_streams"].(float64)) != 48 {
+		t.Fatalf("unexpected Node 3 healthz payload: %+v", hzPayload)
+	}
+
+	dlRejectResp, err := node3TS.Client().Get(node3TS.URL + "/dl/" + tok + "/aurora_feature.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dlRejectResp.Body.Close()
+	if dlRejectResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on Node 3 /dl/, got %d", dlRejectResp.StatusCode)
+	}
+
+	metaRejectResp, err := node3TS.Client().Get(node3TS.URL + "/meta/" + tok + "/aurora_feature.mkv.metalink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = metaRejectResp.Body.Close()
+	if metaRejectResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on Node 3 /meta/, got %d", metaRejectResp.StatusCode)
+	}
+
+	browserReq, _ := http.NewRequest(http.MethodGet, node3TS.URL+"/stream/"+tok+"/aurora_feature.mkv", nil)
+	browserReq.Header.Set("User-Agent", "Mozilla/5.0 Chrome/124.0.0.0 Safari/537.36")
+	browserReq.Header.Set("Range", "bytes=0-1023")
+	browserResp, err := node3TS.Client().Do(browserReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = browserResp.Body.Close()
+	if browserResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-app UA on Node 3 /stream/, got %d", browserResp.StatusCode)
+	}
+
+	appReq, _ := http.NewRequest(http.MethodGet, node3TS.URL+"/stream/"+tok+"/aurora_feature.mkv", nil)
+	appReq.Header.Set("User-Agent", "Mozilla/5.0 AuroraPlay/1.1.0 Mobile Safari/537.36")
+	appReq.Header.Set("Range", "bytes=0-65535")
+	appResp, err := node3TS.Client().Do(appReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = appResp.Body.Close()
+	if appResp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("expected 206 for AuroraPlay UA on Node 3 /stream/, got %d", appResp.StatusCode)
+	}
+
+	// 2. Main Server Tier-1 / Tier-2 Routing Isolation.
+	tier2Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_workers":9,"active_streams":0}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tier2Srv.Close()
+
+	mainCfg := &config.Config{
+		Port:                 "0",
+		BaseURL:              "https://oracle.example",
+		MaxConcurrentStreams: 32,
+		MaxStreamsPerIP:      16,
+		StreamWorkerNodes:    []string{node3TS.URL},
+		StreamOverflowPct:    85,
+		WorkerNodes:          []string{tier2Srv.URL},
+		WorkerRoutingMode:    "split",
+	}
+	nodes := state.NewTieredNodePool(mainCfg.GetBaseURL, mainCfg.GetStreamWorkerNodes(), mainCfg.GetWorkerNodes())
+	nodes.ProbeAll(context.Background())
+
+	mainSrv := NewServerWithStreamer(mainCfg, zap.NewNop(), signer, &countingMetaLookup{meta: meta}, &fakeRangeStreamer{payload: payload}, func() bool { return true })
+	mainSrv.AttachAdmin(nil, nil, nil, nodes)
+	mainTS := httptest.NewServer(mainSrv.Handler())
+	defer mainTS.Close()
+
+	noRedir := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// /dl/ even with AuroraPlay UA must ONLY go to Tier-2 (never Node 3).
+	dlAppReq, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/dl/"+tok+"/aurora_feature.mkv", nil)
+	dlAppReq.Header.Set("User-Agent", "AuroraPlay/1.1.0")
+	dlAppResp, err := noRedir.Do(dlAppReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dlAppResp.Body.Close()
+	if dlAppResp.StatusCode != http.StatusTemporaryRedirect || dlAppResp.Header.Get("Location") != tier2Srv.URL+"/dl/"+tok+"/aurora_feature.mkv" {
+		t.Fatalf("expected /dl/ redirected strictly to Tier-2, got status=%d loc=%q", dlAppResp.StatusCode, dlAppResp.Header.Get("Location"))
+	}
+	if dlAppResp.Header.Get("X-Aurora-Tier1-Mirrors") != "" {
+		t.Fatalf("did not expect Tier-1 header on /dl/: %q", dlAppResp.Header.Get("X-Aurora-Tier1-Mirrors"))
+	}
+
+	// Web /watch /stream/ (without AuroraPlay/ UA) must also stay strictly on Tier-2.
+	webBulkReq, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/stream/"+tok+"/aurora_feature.mkv", nil)
+	webBulkReq.Header.Set("User-Agent", "Mozilla/5.0 Chrome/124.0.0.0 Safari/537.36")
+	webBulkReq.Header.Set("Range", "bytes=0-1048575")
+	webBulkResp, err := noRedir.Do(webBulkReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = webBulkResp.Body.Close()
+	if webBulkResp.Header.Get("Location") != tier2Srv.URL+"/stream/"+tok+"/aurora_feature.mkv" {
+		t.Fatalf("expected Web /watch stream strictly on Tier-2, got %q", webBulkResp.Header.Get("Location"))
+	}
+
+	// AuroraPlay/ fast <= 512 KiB startup probe runs locally on Main and returns Tier-1 + Overflow headers.
+	appProbeReq, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/stream/"+tok+"/aurora_feature.mkv", nil)
+	appProbeReq.Header.Set("User-Agent", "Mozilla/5.0 AuroraPlay/1.1.0 Safari/537.36")
+	appProbeReq.Header.Set("Range", "bytes=0-65535")
+	appProbeResp, err := noRedir.Do(appProbeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = appProbeResp.Body.Close()
+	if appProbeResp.StatusCode != http.StatusPartialContent ||
+		appProbeResp.Header.Get("X-Aurora-Tier1-Mirrors") != node3TS.URL ||
+		appProbeResp.Header.Get("X-Aurora-Overflow-Mirrors") != tier2Srv.URL {
+		t.Fatalf("unexpected AuroraPlay probe response: status=%d t1=%q t2=%q",
+			appProbeResp.StatusCode, appProbeResp.Header.Get("X-Aurora-Tier1-Mirrors"), appProbeResp.Header.Get("X-Aurora-Overflow-Mirrors"))
+	}
+
+	// AuroraPlay/ bulk > 512 KiB stream goes strictly to Tier-1 Node 3 while under cap.
+	appBulkReq, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/stream/"+tok+"/aurora_feature.mkv", nil)
+	appBulkReq.Header.Set("User-Agent", "AuroraPlay/1.1.0")
+	appBulkReq.Header.Set("Range", "bytes=0-1048575")
+	appBulkResp, err := noRedir.Do(appBulkReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = appBulkResp.Body.Close()
+	if appBulkResp.Header.Get("Location") != node3TS.URL+"/stream/"+tok+"/aurora_feature.mkv" {
+		t.Fatalf("expected AuroraPlay bulk stream on Tier-1 Node 3, got %q", appBulkResp.Header.Get("Location"))
 	}
 }
 

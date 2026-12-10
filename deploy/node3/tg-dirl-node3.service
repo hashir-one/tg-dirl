@@ -1,0 +1,19 @@
+[Unit]
+Description=AuroraPlay Node 3 Tier-1 App Streaming Worker (tg-dirl)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/tg-dirl
+Environment="GOMEMLIMIT=1450MiB"
+EnvironmentFile=/etc/tg-dirl/node3.env
+ExecStart=/usr/local/bin/tg-dirl
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,7 @@
 package `in`.hxdev.auroraflix.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -23,9 +24,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,9 +58,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,11 +73,22 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
@@ -95,6 +107,8 @@ import `in`.hxdev.auroraflix.ui.theme.ObsidianSurface
 import `in`.hxdev.auroraflix.ui.theme.TextPrimary
 import `in`.hxdev.auroraflix.ui.theme.TextSecondary
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun AuroraPosterImage(
@@ -548,60 +562,284 @@ fun AuroraGlossyButton(
     }
 }
 
+fun DrawScope.drawAuroraRibbonEmblem(
+    cx: Float = size.width * 0.5f,
+    cy: Float = size.height * 0.5f,
+    emblemSize: Float = minOf(size.width, size.height),
+): Path {
+    val s = emblemSize / 108f
+    val ox = cx - emblemSize * 0.5f
+    val oy = cy - emblemSize * 0.5f
+
+    val topRibbon = Path().apply {
+        moveTo(ox + 26f * s, oy + 28f * s)
+        cubicTo(ox + 44f * s, oy + 16f * s, ox + 66f * s, oy + 24f * s, ox + 85f * s, oy + 48f * s)
+        cubicTo(ox + 70f * s, oy + 40f * s, ox + 50f * s, oy + 35f * s, ox + 34f * s, oy + 42f * s)
+        close()
+    }
+    drawPath(
+        path = topRibbon,
+        brush = Brush.linearGradient(
+            0.0f to Color(0xFF38BDF8),
+            0.52f to Color(0xFF34D399),
+            1.0f to Color(0xFFF6DF8A),
+            start = Offset(ox + 18f * s, oy + 22f * s),
+            end = Offset(ox + 88f * s, oy + 56f * s),
+        ),
+    )
+
+    val playWing = Path().apply {
+        moveTo(ox + 34f * s, oy + 31f * s)
+        lineTo(ox + 84f * s, oy + 54f * s)
+        lineTo(ox + 34f * s, oy + 77f * s)
+        cubicTo(ox + 39f * s, oy + 63f * s, ox + 39f * s, oy + 45f * s, ox + 34f * s, oy + 31f * s)
+        close()
+    }
+    drawPath(
+        path = playWing,
+        brush = Brush.linearGradient(
+            0.0f to Color(0xFFFFF7D6),
+            0.55f to Color(0xFFE6C35A),
+            1.0f to Color(0xFFD4AF37),
+            start = Offset(ox + 30f * s, oy + 30f * s),
+            end = Offset(ox + 86f * s, oy + 62f * s),
+        ),
+    )
+
+    val lowerRibbon = Path().apply {
+        moveTo(ox + 26f * s, oy + 80f * s)
+        cubicTo(ox + 44f * s, oy + 92f * s, ox + 66f * s, oy + 84f * s, ox + 85f * s, oy + 60f * s)
+        cubicTo(ox + 70f * s, oy + 68f * s, ox + 50f * s, oy + 73f * s, ox + 34f * s, oy + 66f * s)
+        close()
+    }
+    drawPath(
+        path = lowerRibbon,
+        brush = Brush.linearGradient(
+            0.0f to Color(0xFFD4AF37),
+            1.0f to Color(0xFF825D0D),
+            start = Offset(ox + 24f * s, oy + 62f * s),
+            end = Offset(ox + 84f * s, oy + 86f * s),
+        ),
+    )
+
+    val innerCore = Path().apply {
+        moveTo(ox + 39f * s, oy + 42f * s)
+        lineTo(ox + 67f * s, oy + 54f * s)
+        lineTo(ox + 39f * s, oy + 66f * s)
+        close()
+    }
+    drawPath(path = innerCore, color = Color(0xFF0A0B10))
+
+    val specularRim = Path().apply {
+        moveTo(ox + 34f * s, oy + 31f * s)
+        lineTo(ox + 84f * s, oy + 54f * s)
+        lineTo(ox + 79f * s, oy + 54f * s)
+        lineTo(ox + 34.8f * s, oy + 33.5f * s)
+        close()
+    }
+    drawPath(path = specularRim, color = Color(0x48FFFFFF))
+
+    return playWing
+}
+
+@Composable
+fun AuroraVaultMiniCrest(
+    size: Dp = 24.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        drawAuroraRibbonEmblem()
+    }
+}
+
+@Composable
+fun AuroraPlayWordmark(
+    fontSize: TextUnit = 19.sp,
+    letterSpacing: TextUnit = 0.4.sp,
+    modifier: Modifier = Modifier,
+) {
+    val dotColor = GoldBright
+    val playColor = GoldBright
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(color = Color(0xFFFAF7F0), fontWeight = FontWeight.ExtraBold)) {
+                append("Aurora")
+            }
+            withStyle(SpanStyle(color = dotColor, fontWeight = FontWeight.Black)) {
+                append(" · ")
+            }
+            withStyle(SpanStyle(color = playColor, fontWeight = FontWeight.ExtraBold)) {
+                append("Play")
+            }
+        },
+        fontSize = fontSize,
+        letterSpacing = letterSpacing,
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun Modifier.auroraPureGlass(
+    shape: Shape,
+    strong: Boolean = false,
+    accentRim: Boolean = false,
+): Modifier {
+    val topBase = if (strong) Color(0xB811131C) else Color(0x8810121B)
+    val botBase = if (strong) Color(0xCA090A10) else Color(0xA608090E)
+    val sheenTop = if (strong) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.11f)
+    val rimTop = if (accentRim) GoldBright.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.28f)
+    val rimMid = if (accentRim) GoldBorder else Color.White.copy(alpha = 0.12f)
+    val rimBot = if (accentRim) GoldDeep.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f)
+    return this
+        .clip(shape)
+        .background(Brush.verticalGradient(listOf(topBase, botBase)))
+        .background(
+            Brush.verticalGradient(
+                0.0f to sheenTop,
+                0.45f to Color.White.copy(alpha = 0.02f),
+                1.0f to Color.Transparent,
+            ),
+        )
+        .border(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                0.0f to rimTop,
+                0.45f to rimMid,
+                1.0f to rimBot,
+            ),
+            shape = shape,
+        )
+}
+
+private data class DockTabItem(
+    val route: String,
+    val label: String,
+    val icon: ImageVector,
+    val badgeCount: Int = 0,
+)
+
 @Composable
 fun AuroraBottomNavBar(
     currentBaseRoute: String,
     activeDownloadCount: Int,
     onSelectTab: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    NavigationBar(
-        containerColor = Color(0xEB0B0B10),
-        contentColor = TextPrimary,
-        tonalElevation = 0.dp,
+    val tabs = listOf(
+        DockTabItem("home", "Home", Icons.Rounded.Home),
+        DockTabItem("search", "Search", Icons.Rounded.Search),
+        DockTabItem("downloads", "Saved", Icons.Rounded.Download, activeDownloadCount),
+        DockTabItem("profile", "Profile", Icons.Rounded.Person),
+    )
+    val dockShape = RoundedCornerShape(26.dp)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.46f to ObsidianBg.copy(alpha = 0.72f),
+                    1.0f to ObsidianBg.copy(alpha = 0.94f),
+                ),
+            )
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        val colors = NavigationBarItemDefaults.colors(
-            selectedIconColor = GoldBright,
-            selectedTextColor = GoldBright,
-            indicatorColor = GoldPrimary.copy(alpha = 0.16f),
-            unselectedIconColor = TextSecondary,
-            unselectedTextColor = TextSecondary,
-        )
-        NavigationBarItem(
-            selected = currentBaseRoute == "home",
-            onClick = { onSelectTab("home") },
-            icon = { Icon(Icons.Rounded.Home, contentDescription = "Home") },
-            label = { Text("Home", fontSize = 11.sp, maxLines = 1) },
-            colors = colors,
-        )
-        NavigationBarItem(
-            selected = currentBaseRoute == "search",
-            onClick = { onSelectTab("search") },
-            icon = { Icon(Icons.Rounded.Search, contentDescription = "Search") },
-            label = { Text("Search", fontSize = 11.sp, maxLines = 1) },
-            colors = colors,
-        )
-        NavigationBarItem(
-            selected = currentBaseRoute == "downloads",
-            onClick = { onSelectTab("downloads") },
-            icon = {
-                if (activeDownloadCount > 0) {
-                    BadgedBox(badge = { Badge(containerColor = GoldPrimary, contentColor = GoldInk) { Text("$activeDownloadCount") } }) {
-                        Icon(Icons.Rounded.Download, contentDescription = "Downloads")
+        Row(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .height(64.dp)
+                .auroraPureGlass(shape = dockShape, strong = true)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { tab ->
+                val selected = currentBaseRoute == tab.route
+                val itemShape = RoundedCornerShape(20.dp)
+                val bgColor by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent,
+                    animationSpec = tween(220),
+                    label = "dock_bg_${tab.route}",
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.28f) else Color.Transparent,
+                    animationSpec = tween(220),
+                    label = "dock_border_${tab.route}",
+                )
+                val tintColor by animateColorAsState(
+                    targetValue = if (selected) GoldBright else TextSecondary,
+                    animationSpec = tween(200),
+                    label = "dock_tint_${tab.route}",
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.08f else 1f,
+                    animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+                    label = "dock_scale_${tab.route}",
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(itemShape)
+                        .background(bgColor)
+                        .border(1.dp, borderColor, itemShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectTab(tab.route) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = if (tab.route == "profile") "My AuroraPlay" else tab.label,
+                                tint = tintColor,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .scale(iconScale),
+                            )
+                            if (tab.badgeCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = 8.dp, y = (-3).dp)
+                                        .clip(CircleShape)
+                                        .background(GoldPrimary)
+                                        .padding(horizontal = 4.dp, vertical = 0.dp),
+                                ) {
+                                    Text(
+                                        text = if (tab.badgeCount > 9) "9+" else "${tab.badgeCount}",
+                                        color = GoldInk,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Black,
+                                        lineHeight = 11.sp,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = tab.label,
+                            color = tintColor,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                } else {
-                    Icon(Icons.Rounded.Download, contentDescription = "Downloads")
                 }
-            },
-            label = { Text("Downloads", fontSize = 11.sp, maxLines = 1) },
-            colors = colors,
-        )
-        NavigationBarItem(
-            selected = currentBaseRoute == "profile",
-            onClick = { onSelectTab("profile") },
-            icon = { Icon(Icons.Rounded.Person, contentDescription = "My AuroraFlix") },
-            label = { Text("My Profile", fontSize = 11.sp, maxLines = 1) },
-            colors = colors,
-        )
+            }
+        }
     }
 }
 
