@@ -32,9 +32,11 @@ COPY --from=builder /out/tg-dirl /app/tg-dirl
 COPY --from=builder --chown=65532:65532 /data /data
 
 ENV PORT=8080 \
+    BOT_MODE=worker \
+    STREAM_APP_ONLY=true \
     DATA_DIR=/data \
     SESSION_DIR=/data/sessions \
-    GOMEMLIMIT=384MiB
+    GOMEMLIMIT=1450MiB
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

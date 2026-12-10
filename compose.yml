@@ -1,17 +1,20 @@
 services:
-  tg-dirl:
+  tg-dirl-node3:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: tg-dirl
+    container_name: tg-dirl-node3
     restart: unless-stopped
     env_file:
-      - .env
+      - /etc/tg-dirl/node3.env
     ports:
-      - "${PORT:-8080}:8080"
+      - "127.0.0.1:${PORT:-8080}:8080"
     volumes:
       - ./data:/data
     environment:
+      BOT_MODE: worker
+      STREAM_APP_ONLY: "true"
+      NODE_ID: node3
       DATA_DIR: /data
       SESSION_DIR: /data/sessions
-    mem_limit: 512m
+    mem_limit: 1600m
