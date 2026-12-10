@@ -228,8 +228,8 @@ func (f *fakeCatalogSearcher) Detail(_ context.Context, titleID int64, _ string)
 func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 	fs := &fakeCatalogSearcher{
 		titles: []db.CatalogTitle{
-			{ID: 101, MediaType: "movie", Title: "Iron Man", Year: 2008, Rating: 7.9},
-			{ID: 102, MediaType: "movie", Title: "Iron Man 2", Year: 2010, Rating: 7.0},
+			{ID: 101, MediaType: "movie", Title: "Iron Man", Year: 2008, Rating: 7.9, BestQualityLabel: "1080p", FileCount: 2},
+			{ID: 102, MediaType: "movie", Title: "Iron Man 2", Year: 2010, Rating: 7.0, BestQualityLabel: "1080p", FileCount: 1},
 		},
 		details: map[int64]*db.CatalogTitleDetail{
 			101: {
@@ -257,15 +257,55 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 	signer := tgcrypto.NewSigner([]byte("bot-search-test-secret-32bytes!"))
 	h := &Handler{cfg: cfg, signer: signer, searcher: fs}
 
-	// Year-suffixed user query "Iron Man 2008" strips trailing year and picks 2008 release first.
-	hits, err := h.searchCatalogSmart(context.Background(), "Iron Man 2008")
-	if err != nil || len(hits) != 2 || hits[0].ID != 101 {
-		t.Fatalf("expected 2008 hit prioritized, got hits=%+v err=%v", hits, err)
+	// Step 1: Typing a movie name searches DB and returns selectable movie list buttons (no link dump yet).
+	hits, total, effectiveQ, err := h.searchCatalogSmartPage(context.Background(), "Iron Man 2008", 0, searchPageSize)
+	if err != nil || len(hits) != 2 || total != 2 || hits[0].ID != 101 || effectiveQ != "Iron Man" {
+		t.Fatalf("expected 2008 hit prioritized, got hits=%+v total=%d eff=%q err=%v", hits, total, effectiveQ, err)
+	}
+	qKey := h.storeSearchQuery(effectiveQ)
+	if gotQ, ok := h.lookupSearchQuery(qKey); !ok || gotQ != "Iron Man" {
+		t.Fatalf("expected stored search query under key %q, got %q ok=%v", qKey, gotQ, ok)
 	}
 
-	// Build archive-channel edition (#1) reply and verify Download, Watch, callback switcher, and Download App CTA.
+	listOpts, listKB := h.buildCatalogListReply("Iron Man 2008", qKey, hits, 12, 0, searchPageSize)
+	listBody, _ := renderStyledTextForTest(t, listOpts)
+	if strings.Contains(listBody, "https://oracle.hxdev.in/dl/") {
+		t.Fatalf("expected list reply not to pre-dump direct download links before movie selection:\n%s", listBody)
+	}
+	if !strings.Contains(listBody, "Tap any movie/series button below") || !strings.Contains(listBody, "automatically add it to the AuroraFlix App") {
+		t.Fatalf("expected selection + auto-add prompt in list reply:\n%s", listBody)
+	}
+	listIkb := listKB.(*tg.ReplyInlineMarkup)
+	var pickCount, navCount, listAppCount int
+	for _, row := range listIkb.Rows {
+		for _, btn := range row.Buttons {
+			if cb, ok := btn.Type.(*tg.InlineButtonTypeCallback); ok {
+				s := string(cb.Data)
+				if len(cb.Data) > maxCallbackBytes {
+					t.Fatalf("list callback data exceeds %d bytes: %q", maxCallbackBytes, s)
+				}
+				switch {
+				case s == "cat:p:101" || s == "cat:p:102":
+					pickCount++
+				case strings.HasPrefix(s, callbackListPrefix):
+					navCount++
+					p, k, parsed := parseCatalogListCallback(s)
+					if !parsed || p < 0 || k != qKey {
+						t.Fatalf("failed parsing list nav callback %q", s)
+					}
+				case s == callbackAppDownload:
+					listAppCount++
+				}
+			}
+		}
+	}
+	if pickCount != 2 || navCount < 2 || listAppCount != 1 {
+		t.Fatalf("unexpected list keyboard counts: pick=%d nav=%d app=%d", pickCount, navCount, listAppCount)
+	}
+
+	// Step 2: Clicking movie button loads detail -> generates Download/Watch links, file switcher, and Download App CTA.
 	detail := fs.details[101]
-	opts, kb, err := h.buildCatalogHitReply(42, detail, hits, 1)
+	opts, kb, err := h.buildCatalogHitReply(42, detail, 1)
 	if err != nil {
 		t.Fatalf("buildCatalogHitReply failed: %v", err)
 	}
@@ -291,7 +331,6 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 		t.Fatalf("expected MessageEntityTextURL pointing to /watch/ in entities: %+v", entities)
 	}
 
-	// Extract signed token from Download URL and verify ChannelID 2425607950 was encoded.
 	dlIdx := strings.Index(body, "https://oracle.hxdev.in/dl/")
 	rest := body[dlIdx+len("https://oracle.hxdev.in/dl/"):]
 	tok := strings.SplitN(rest, "/", 2)[0]
@@ -302,12 +341,9 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 	if arg := stripCommandArg("/search@AuroraFlixBot Iron Man 2008"); arg != "Iron Man 2008" {
 		t.Fatalf("stripCommandArg mismatch: %q", arg)
 	}
-	if longCB := encodeCatalogCallback(999999999, 12, []int64{100001, 100002, 100003, 100004, 100005, 100006, 100007, 100008}); len(longCB) > maxCallbackBytes {
-		t.Fatalf("expected bounded callback <= %d bytes, got %d (%q)", maxCallbackBytes, len(longCB), string(longCB))
-	}
 
 	ikb := kb.(*tg.ReplyInlineMarkup)
-	var sawCatalogSwitch, sawAppBtn bool
+	var sawFileSwitch, sawAppBtn bool
 	for _, row := range ikb.Rows {
 		for _, btn := range row.Buttons {
 			if cb, ok := btn.Type.(*tg.InlineButtonTypeCallback); ok {
@@ -317,18 +353,18 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 				if string(cb.Data) == callbackAppDownload {
 					sawAppBtn = true
 				}
-				if strings.HasPrefix(string(cb.Data), callbackCatalogPrefix) {
-					sawCatalogSwitch = true
-					tid, fIdx, sibs, parsed := parseCatalogCallback(string(cb.Data))
-					if !parsed || tid <= 0 || fIdx < 0 || len(sibs) != 2 {
-						t.Fatalf("failed round-tripping callback %q", string(cb.Data))
+				if strings.HasPrefix(string(cb.Data), callbackFilePrefix) {
+					sawFileSwitch = true
+					tid, fIdx, parsed := parseCatalogFileCallback(string(cb.Data))
+					if !parsed || tid != 101 || fIdx < 0 {
+						t.Fatalf("failed round-tripping file callback %q", string(cb.Data))
 					}
 				}
 			}
 		}
 	}
-	if !sawCatalogSwitch || !sawAppBtn {
-		t.Fatalf("expected both catalog switch callback and Download App callback buttons (switch=%v app=%v)", sawCatalogSwitch, sawAppBtn)
+	if !sawFileSwitch || !sawAppBtn {
+		t.Fatalf("expected both file switch callback and Download App callback buttons (switch=%v app=%v)", sawFileSwitch, sawAppBtn)
 	}
 
 	// Zero-match fallback tells user to send file to auto-add to app + shows Download App CTA.

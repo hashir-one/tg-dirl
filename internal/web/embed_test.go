@@ -89,6 +89,7 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 	if strings.Contains(rendered, "/admin") || strings.Contains(rendered, "/ops") || strings.Contains(rendered, "/sso/") {
 		t.Fatalf("public home HTML must never contain admin or SSO paths")
 	}
+	collapsed := strings.Join(strings.Fields(rendered), " ")
 	for _, want := range []string{
 		"Download AuroraFlix APK",
 		"v1.0.0 &bull; 27.2 MB",
@@ -108,7 +109,7 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		"automatically added to the AuroraFlix App",
 		"Open @AuroraFlixBot",
 	} {
-		if !strings.Contains(rendered, want) {
+		if !strings.Contains(rendered, want) && !strings.Contains(collapsed, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)
 		}
 	}

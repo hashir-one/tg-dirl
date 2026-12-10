@@ -11,6 +11,7 @@ import (
 	"github.com/gotd/td/telegram/message/markup"
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/tg"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"go.uber.org/zap"
 
 	"tg-dirl/internal/db"
@@ -18,14 +19,18 @@ import (
 )
 
 const (
-	callbackCatalogPrefix = "cat:t:"
+	callbackCatalogPrefix = "cat:"
+	callbackPickPrefix    = "cat:p:"
+	callbackFilePrefix    = "cat:f:"
+	callbackListPrefix    = "cat:l:"
+	searchPageSize        = 8
 	maxCallbackBytes      = 64
 )
 
 var reTrailingSearchYear = regexp.MustCompile(`^(.*?)(?:\s*[\(\[]?\s*((?:19|20)\d{2})\s*[\)\]]?)$`)
 
 // CatalogSearcher queries indexed movies/series so the Telegram bot can reply with
-// direct Watch Online and Download links when users search by title.
+// a selectable result list and send Watch Online / Download links on click.
 type CatalogSearcher interface {
 	Search(ctx context.Context, q, mediaType, genre, userKey string, limit, offset int) ([]db.CatalogTitle, int, error)
 	Detail(ctx context.Context, titleID int64, userKey string) (*db.CatalogTitleDetail, error)
@@ -53,7 +58,7 @@ func (h *Handler) replySearchHelp(ctx context.Context, e tg.Entities, u *tg.Upda
 		styling.Bold("🔍 Search Movies & Series"),
 		styling.Plain("\n\nType any movie or series name (or send "),
 		styling.Code("/search Dune"),
-		styling.Plain(") and I'll reply with instant Download & Watch Online links.\n\n📤 "),
+		styling.Plain(") — I'll list all matching titles so you can tap one to get Download & Watch Online links.\n\n📤 "),
 		styling.Bold("Auto-Add to App: "),
 		styling.Plain("Send or forward any movie/series file here — your links generate instantly and new titles are automatically added to the AuroraFlix App."),
 	)
@@ -70,7 +75,7 @@ func (h *Handler) replyOnboardingHelp(ctx context.Context, e tg.Entities, u *tg.
 		styling.Code("Iron Man"),
 		styling.Plain(" or "),
 		styling.Code("/search Dune"),
-		styling.Plain(") to get direct Download & Watch Online links.\n• "),
+		styling.Plain(") to see all matching movies and tap one for Download & Watch Online links.\n• "),
 		styling.Bold("Add & Stream File: "),
 		styling.Plain("Send or forward any file, video, or audio (up to "),
 		styling.Bold("4 GB"),
@@ -90,7 +95,7 @@ func (h *Handler) executeCatalogSearch(ctx context.Context, senderID int64, rawQ
 		return h.replyOnboardingHelp(ctx, e, u)
 	}
 
-	items, err := h.searchCatalogSmart(ctx, rawQuery)
+	items, total, effectiveQuery, err := h.searchCatalogSmartPage(ctx, rawQuery, 0, searchPageSize)
 	if err != nil {
 		h.log.Warn("Catalog DB search failed", zap.String("query", rawQuery), zap.Error(err))
 		_, rErr := h.replySender(e, u).Text(ctx, "❌ Search temporarily unavailable. Please try again shortly.")
@@ -102,19 +107,8 @@ func (h *Handler) executeCatalogSearch(ctx context.Context, senderID int64, rawQ
 		return rErr
 	}
 
-	detail, err := h.searcher.Detail(ctx, items[0].ID, "")
-	if err != nil || detail == nil {
-		// Fallback gracefully using summary hit metadata if Detail returned nil/transient error.
-		detail = &db.CatalogTitleDetail{Title: items[0]}
-	}
-
-	textOpts, kb, err := h.buildCatalogHitReply(senderID, detail, items, 0)
-	if err != nil {
-		textOpts, kb = h.buildCatalogMissReply(rawQuery)
-		_, rErr := h.replySender(e, u).NoWebpage().Markup(kb).StyledText(ctx, textOpts...)
-		return rErr
-	}
-
+	qKey := h.storeSearchQuery(effectiveQuery)
+	textOpts, kb := h.buildCatalogListReply(rawQuery, qKey, items, total, 0, searchPageSize)
 	builder := h.replySender(e, u).NoWebpage()
 	if kb != nil {
 		builder = builder.Markup(kb)
@@ -124,9 +118,8 @@ func (h *Handler) executeCatalogSearch(ctx context.Context, senderID int64, rawQ
 }
 
 func (h *Handler) handleCatalogCallback(ctx context.Context, senderID int64, dataStr string, e tg.Entities, u *tg.UpdateBotCallbackQuery) error {
-	titleID, fileIdx, siblingIDs, ok := parseCatalogCallback(dataStr)
-	if !ok || h.searcher == nil {
-		h.answerCallback(ctx, u.QueryID, "Search expired. Send the title name again.")
+	if h.searcher == nil {
+		h.answerCallback(ctx, u.QueryID, "Search is currently unavailable.")
 		return nil
 	}
 	if !h.allowRate(senderID) {
@@ -134,42 +127,99 @@ func (h *Handler) handleCatalogCallback(ctx context.Context, senderID int64, dat
 		return nil
 	}
 
-	detail, err := h.searcher.Detail(ctx, titleID, "")
-	if err != nil || detail == nil {
-		h.answerCallback(ctx, u.QueryID, "Title is no longer available.")
-		return nil
-	}
-
-	siblings := make([]db.CatalogTitle, 0, len(siblingIDs))
-	for _, id := range siblingIDs {
-		if id == titleID {
-			siblings = append(siblings, detail.Title)
-			continue
-		}
-		if d, sErr := h.searcher.Detail(ctx, id, ""); sErr == nil && d != nil {
-			siblings = append(siblings, d.Title)
-		}
-	}
-	if len(siblings) == 0 {
-		siblings = []db.CatalogTitle{detail.Title}
-	}
-
-	textOpts, kb, err := h.buildCatalogHitReply(senderID, detail, siblings, fileIdx)
-	if err != nil {
-		h.answerCallback(ctx, u.QueryID, "No playable link available for that selection.")
-		return nil
-	}
-
-	targetPeer, err := resolveInputPeer(u.Peer, e)
-	if err != nil {
+	targetPeer, peerErr := resolveInputPeer(u.Peer, e)
+	if peerErr != nil {
 		if uObj, exists := e.Users[senderID]; exists && uObj != nil {
 			targetPeer = uObj.AsInputPeer()
-		} else {
-			h.answerCallback(ctx, u.QueryID, "")
-			return err
+			peerErr = nil
 		}
 	}
 
+	switch {
+	case strings.HasPrefix(dataStr, callbackPickPrefix):
+		titleID, err := strconv.ParseInt(strings.TrimPrefix(dataStr, callbackPickPrefix), 10, 64)
+		if err != nil || titleID <= 0 {
+			h.answerCallback(ctx, u.QueryID, "Invalid selection.")
+			return nil
+		}
+		detail, dErr := h.searcher.Detail(ctx, titleID, "")
+		if dErr != nil || detail == nil {
+			h.answerCallback(ctx, u.QueryID, "Movie/series is no longer available.")
+			return nil
+		}
+		textOpts, kb, bErr := h.buildCatalogHitReply(senderID, detail, 0)
+		if bErr != nil {
+			h.answerCallback(ctx, u.QueryID, "No playable link available for that title.")
+			return nil
+		}
+		if peerErr != nil || h.pool == nil {
+			h.answerCallback(ctx, u.QueryID, "")
+			return peerErr
+		}
+		primary := h.pool.Primary()
+		if primary == nil || primary.API == nil {
+			h.answerCallback(ctx, u.QueryID, "Bot not ready yet.")
+			return nil
+		}
+		h.answerCallback(ctx, u.QueryID, "🎬 Sending links...")
+		sb := message.NewSender(primary.API).To(targetPeer).NoWebpage()
+		if _, isUser := targetPeer.(*tg.InputPeerUser); !isUser && u.MsgID > 0 {
+			sb = sb.Reply(u.MsgID)
+		}
+		if kb != nil {
+			sb = sb.Markup(kb)
+		}
+		_, sErr := sb.StyledText(ctx, textOpts...)
+		return sErr
+
+	case strings.HasPrefix(dataStr, callbackFilePrefix):
+		titleID, fileIdx, ok := parseCatalogFileCallback(dataStr)
+		if !ok {
+			h.answerCallback(ctx, u.QueryID, "Invalid file selection.")
+			return nil
+		}
+		detail, dErr := h.searcher.Detail(ctx, titleID, "")
+		if dErr != nil || detail == nil {
+			h.answerCallback(ctx, u.QueryID, "Title is no longer available.")
+			return nil
+		}
+		textOpts, kb, bErr := h.buildCatalogHitReply(senderID, detail, fileIdx)
+		if bErr != nil {
+			h.answerCallback(ctx, u.QueryID, "No playable link available for that selection.")
+			return nil
+		}
+		return h.editOrFinishCallback(ctx, targetPeer, peerErr, u, textOpts, kb)
+
+	case strings.HasPrefix(dataStr, callbackListPrefix):
+		page, qKey, ok := parseCatalogListCallback(dataStr)
+		if !ok {
+			h.answerCallback(ctx, u.QueryID, "Search expired. Please type the movie name again.")
+			return nil
+		}
+		query, found := h.lookupSearchQuery(qKey)
+		if !found {
+			h.answerCallback(ctx, u.QueryID, "Search expired. Please type the movie name again.")
+			return nil
+		}
+		items, total, _, sErr := h.searchCatalogSmartPage(ctx, query, page, searchPageSize)
+		if sErr != nil || len(items) == 0 {
+			h.answerCallback(ctx, u.QueryID, "No more results.")
+			return nil
+		}
+		textOpts, kb := h.buildCatalogListReply(query, qKey, items, total, page, searchPageSize)
+		return h.editOrFinishCallback(ctx, targetPeer, peerErr, u, textOpts, kb)
+
+	default:
+		h.answerCallback(ctx, u.QueryID, "")
+		return nil
+	}
+}
+
+func (h *Handler) editOrFinishCallback(ctx context.Context, targetPeer tg.InputPeerClass, peerErr error, u *tg.UpdateBotCallbackQuery, textOpts []styling.StyledTextOption, kb tg.ReplyMarkupClass) error {
+	if peerErr != nil {
+		h.answerCallback(ctx, u.QueryID, "")
+		return peerErr
+	}
 	if h.pool != nil && u.MsgID > 0 {
 		if primary := h.pool.Primary(); primary != nil && primary.API != nil {
 			eb := message.NewSender(primary.API).To(targetPeer).NoWebpage()
@@ -177,37 +227,43 @@ func (h *Handler) handleCatalogCallback(ctx context.Context, senderID int64, dat
 				eb = eb.Markup(kb)
 			}
 			_, editErr := eb.Edit(u.MsgID).StyledText(ctx, textOpts...)
-			if editErr == nil {
-				h.answerCallback(ctx, u.QueryID, "")
-				return nil
+			if editErr != nil {
+				h.log.Debug("Catalog callback edit error", zap.Error(editErr))
 			}
-			h.log.Debug("Catalog callback edit fallback", zap.Error(editErr))
 		}
 	}
 	h.answerCallback(ctx, u.QueryID, "")
 	return nil
 }
 
-func (h *Handler) searchCatalogSmart(ctx context.Context, rawQuery string) ([]db.CatalogTitle, error) {
+func (h *Handler) searchCatalogSmartPage(ctx context.Context, rawQuery string, page, pageSize int) ([]db.CatalogTitle, int, string, error) {
 	q := strings.TrimSpace(rawQuery)
 	if q == "" {
-		return nil, nil
+		return nil, 0, "", nil
 	}
-	items, _, err := h.searcher.Search(ctx, q, "", "", "", 6, 0)
+	if page < 0 {
+		page = 0
+	}
+	if pageSize <= 0 {
+		pageSize = searchPageSize
+	}
+
+	offset := page * pageSize
+	items, total, err := h.searcher.Search(ctx, q, "", "", "", pageSize, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, q, err
 	}
-	if len(items) > 0 {
-		return items, nil
+	if len(items) > 0 || total > 0 || page > 0 {
+		return items, total, q, nil
 	}
 
 	baseQuery, yearHint := splitQueryAndYear(q)
 	if baseQuery == "" || strings.EqualFold(baseQuery, q) {
-		return nil, nil
+		return nil, 0, q, nil
 	}
-	items, _, err = h.searcher.Search(ctx, baseQuery, "", "", "", 8, 0)
+	items, total, err = h.searcher.Search(ctx, baseQuery, "", "", "", max(pageSize, 12), 0)
 	if err != nil || len(items) == 0 {
-		return items, err
+		return items, total, baseQuery, err
 	}
 	if yearHint > 0 {
 		prioritized := make([]db.CatalogTitle, 0, len(items))
@@ -221,10 +277,117 @@ func (h *Handler) searchCatalogSmart(ctx context.Context, rawQuery string) ([]db
 		}
 		items = append(prioritized, rest...)
 	}
-	if len(items) > 6 {
-		items = items[:6]
+	if len(items) > pageSize {
+		items = items[:pageSize]
 	}
-	return items, nil
+	return items, total, baseQuery, nil
+}
+
+func (h *Handler) storeSearchQuery(q string) string {
+	h.searchMu.Lock()
+	defer h.searchMu.Unlock()
+	if h.searchQueries == nil {
+		h.searchQueries, _ = lru.New[string, string](2048)
+	}
+	h.searchSeq++
+	key := strconv.FormatUint(h.searchSeq, 36)
+	h.searchQueries.Add(key, q)
+	return key
+}
+
+func (h *Handler) lookupSearchQuery(key string) (string, bool) {
+	h.searchMu.Lock()
+	defer h.searchMu.Unlock()
+	if h.searchQueries == nil {
+		return "", false
+	}
+	return h.searchQueries.Get(key)
+}
+
+func (h *Handler) buildCatalogListReply(displayQuery, qKey string, items []db.CatalogTitle, total, page, pageSize int) ([]styling.StyledTextOption, tg.ReplyMarkupClass) {
+	if total < len(items) {
+		total = len(items)
+	}
+	startNum := page*pageSize + 1
+
+	var listBody strings.Builder
+	for i, item := range items {
+		if i > 0 {
+			listBody.WriteByte('\n')
+		}
+		icon := "🎬"
+		if item.MediaType == "series" {
+			icon = "📺"
+		}
+		titleLine := item.Title
+		if item.Year > 0 {
+			titleLine = fmt.Sprintf("%s (%d)", item.Title, item.Year)
+		}
+		var extras []string
+		if item.Rating > 0 {
+			extras = append(extras, fmt.Sprintf("⭐ %.1f", item.Rating))
+		}
+		if q := strings.TrimSpace(item.BestQualityLabel); q != "" {
+			extras = append(extras, q)
+		}
+		if item.MediaType == "series" && item.EpisodeCount > 0 {
+			extras = append(extras, fmt.Sprintf("%d eps", item.EpisodeCount))
+		} else if item.FileCount > 1 {
+			extras = append(extras, fmt.Sprintf("%d files", item.FileCount))
+		}
+		if item.BestSize > 0 {
+			extras = append(extras, formatBytes(item.BestSize))
+		}
+		fmt.Fprintf(&listBody, "%d. %s %s", startNum+i, icon, titleLine)
+		if len(extras) > 0 {
+			fmt.Fprintf(&listBody, " • %s", strings.Join(extras, " • "))
+		}
+	}
+
+	textOpts := []styling.StyledTextOption{
+		styling.Bold("🔍 Search Results for "),
+		styling.Code(strings.TrimSpace(displayQuery)),
+		styling.Plain(fmt.Sprintf(" (%d found)\n\n", total)),
+		styling.Blockquote(listBody.String(), false),
+		styling.Plain("\n\n👇 "),
+		styling.Bold("Tap any movie/series button below"),
+		styling.Plain(" to get Download & Watch Online links.\n\n💡 "),
+		styling.Italic("Missing a movie? Send or forward the file here to get instant links & automatically add it to the AuroraFlix App."),
+	}
+
+	var rows []tg.KeyboardInlineButtonRow
+	for i, item := range items {
+		icon := "🎬"
+		if item.MediaType == "series" {
+			icon = "📺"
+		}
+		btnTitle := item.Title
+		if item.Year > 0 {
+			btnTitle = fmt.Sprintf("%s (%d)", item.Title, item.Year)
+		}
+		if q := strings.TrimSpace(item.BestQualityLabel); q != "" {
+			btnTitle = btnTitle + " • " + q
+		}
+		btnLabel := fmt.Sprintf("%d. %s %s", startNum+i, icon, truncateRunes(btnTitle, 38))
+		cbData := []byte(fmt.Sprintf("%s%d", callbackPickPrefix, item.ID))
+		rows = append(rows, markup.InlineButtonRow(markup.Callback(btnLabel, cbData)))
+	}
+
+	totalPages := (total + pageSize - 1) / pageSize
+	if totalPages > 1 || page > 0 {
+		var navRow []tg.KeyboardInlineButton
+		if page > 0 {
+			navRow = append(navRow, markup.Callback("⬅️ Prev", encodeListCallback(page-1, qKey)))
+		}
+		navRow = append(navRow, markup.Callback(fmt.Sprintf("📄 %d/%d", page+1, max(1, totalPages)), encodeListCallback(page, qKey)))
+		if (page+1)*pageSize < total {
+			navRow = append(navRow, markup.Callback("Next ➡️", encodeListCallback(page+1, qKey)))
+		}
+		rows = append(rows, markup.InlineButtonRow(navRow...))
+	}
+
+	rows = append(rows, h.appActionRow())
+	return textOpts, markup.InlineKeyboard(rows...)
 }
 
 func splitQueryAndYear(raw string) (string, int) {
@@ -244,7 +407,7 @@ func splitQueryAndYear(raw string) (string, int) {
 	return cleanTitle, yr
 }
 
-func (h *Handler) buildCatalogHitReply(senderID int64, detail *db.CatalogTitleDetail, siblings []db.CatalogTitle, fileIdx int) ([]styling.StyledTextOption, tg.ReplyMarkupClass, error) {
+func (h *Handler) buildCatalogHitReply(senderID int64, detail *db.CatalogTitleDetail, fileIdx int) ([]styling.StyledTextOption, tg.ReplyMarkupClass, error) {
 	files := playableCatalogFiles(detail)
 	if len(files) == 0 {
 		return nil, nil, fmt.Errorf("title %d has no indexed playable files", detail.Title.ID)
@@ -314,7 +477,7 @@ func (h *Handler) buildCatalogHitReply(senderID int64, detail *db.CatalogTitleDe
 	}
 
 	textOpts := []styling.StyledTextOption{
-		styling.Bold("🎬 Found in Library"),
+		styling.Bold("🎬 Ready to Stream & Download"),
 		styling.Plain("\n\n"),
 		styling.Blockquote(card.String(), false),
 		styling.Plain("\n\n"),
@@ -356,16 +519,6 @@ func (h *Handler) buildCatalogHitReply(senderID int64, detail *db.CatalogTitleDe
 		styling.Italic("Send or forward any movie/series file here — I'll generate instant links and automatically add it to the AuroraFlix App."),
 	)
 
-	siblingIDs := make([]int64, 0, len(siblings))
-	for _, s := range siblings {
-		if s.ID > 0 {
-			siblingIDs = append(siblingIDs, s.ID)
-		}
-	}
-	if len(siblingIDs) == 0 {
-		siblingIDs = []int64{title.ID}
-	}
-
 	var rows []tg.KeyboardInlineButtonRow
 	if strings.HasPrefix(h.cfg.GetBaseURL(), "https://") {
 		var row1 []tg.KeyboardInlineButton
@@ -400,40 +553,20 @@ func (h *Handler) buildCatalogHitReply(senderID int64, detail *db.CatalogTitleDe
 				if i == fileIdx {
 					lbl = "✓ " + lbl
 				}
-				fileRow = append(fileRow, markup.Callback(truncateRunes(lbl, 22), encodeCatalogCallback(title.ID, i, siblingIDs)))
+				fileRow = append(fileRow, markup.Callback(truncateRunes(lbl, 22), encodeCatalogFileCallback(title.ID, i)))
 			}
 		} else {
 			prevIdx := (fileIdx - 1 + len(files)) % len(files)
 			nextIdx := (fileIdx + 1) % len(files)
 			curLbl := fmt.Sprintf("📄 %d/%d", fileIdx+1, len(files))
 			fileRow = append(fileRow,
-				markup.Callback("⬅️ Prev", encodeCatalogCallback(title.ID, prevIdx, siblingIDs)),
-				markup.Callback(curLbl, encodeCatalogCallback(title.ID, nextIdx, siblingIDs)),
-				markup.Callback("Next ➡️", encodeCatalogCallback(title.ID, nextIdx, siblingIDs)),
+				markup.Callback("⬅️ Prev", encodeCatalogFileCallback(title.ID, prevIdx)),
+				markup.Callback(curLbl, encodeCatalogFileCallback(title.ID, nextIdx)),
+				markup.Callback("Next ➡️", encodeCatalogFileCallback(title.ID, nextIdx)),
 			)
 		}
 		if len(fileRow) > 0 {
 			rows = append(rows, markup.InlineButtonRow(fileRow...))
-		}
-	}
-
-	if len(siblings) > 1 {
-		var altRow []tg.KeyboardInlineButton
-		for _, alt := range siblings {
-			if alt.ID == title.ID || alt.ID <= 0 {
-				continue
-			}
-			lbl := alt.Title
-			if alt.Year > 0 {
-				lbl = fmt.Sprintf("%s (%d)", alt.Title, alt.Year)
-			}
-			altRow = append(altRow, markup.Callback("🎬 "+truncateRunes(lbl, 20), encodeCatalogCallback(alt.ID, 0, siblingIDs)))
-			if len(altRow) >= 2 {
-				break
-			}
-		}
-		if len(altRow) > 0 {
-			rows = append(rows, markup.InlineButtonRow(altRow...))
 		}
 	}
 
@@ -506,65 +639,49 @@ func catalogFileBadgeLabel(f db.CatalogFile) string {
 	return strings.Join(parts, " ")
 }
 
-func encodeCatalogCallback(titleID int64, fileIdx int, siblingIDs []int64) []byte {
-	base := fmt.Sprintf("%s%d:%d", callbackCatalogPrefix, titleID, max(0, fileIdx))
-	if len(siblingIDs) <= 1 || len(base)+2 >= maxCallbackBytes {
-		return []byte(base)
-	}
-	var b strings.Builder
-	b.Grow(maxCallbackBytes)
-	b.WriteString(base)
-	b.WriteByte(':')
-	wroteAny := false
-	for _, id := range siblingIDs {
-		if id <= 0 {
-			continue
-		}
-		tok := strconv.FormatInt(id, 10)
-		addLen := len(tok)
-		if wroteAny {
-			addLen++
-		}
-		if b.Len()+addLen > maxCallbackBytes {
-			break
-		}
-		if wroteAny {
-			b.WriteByte(',')
-		}
-		b.WriteString(tok)
-		wroteAny = true
-	}
-	if !wroteAny {
-		return []byte(base)
-	}
-	return []byte(b.String())
+func encodeCatalogFileCallback(titleID int64, fileIdx int) []byte {
+	return []byte(fmt.Sprintf("%s%d:%d", callbackFilePrefix, titleID, max(0, fileIdx)))
 }
 
-func parseCatalogCallback(data string) (titleID int64, fileIdx int, siblingIDs []int64, ok bool) {
-	if !strings.HasPrefix(data, callbackCatalogPrefix) {
-		return 0, 0, nil, false
+func parseCatalogFileCallback(data string) (titleID int64, fileIdx int, ok bool) {
+	if !strings.HasPrefix(data, callbackFilePrefix) {
+		return 0, 0, false
 	}
-	rest := strings.TrimPrefix(data, callbackCatalogPrefix)
-	parts := strings.Split(rest, ":")
-	if len(parts) < 2 || len(parts) > 3 {
-		return 0, 0, nil, false
+	parts := strings.Split(strings.TrimPrefix(data, callbackFilePrefix), ":")
+	if len(parts) != 2 {
+		return 0, 0, false
 	}
 	tid, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || tid <= 0 {
-		return 0, 0, nil, false
+		return 0, 0, false
 	}
 	idx, err := strconv.Atoi(parts[1])
 	if err != nil || idx < 0 {
 		idx = 0
 	}
-	if len(parts) == 3 && parts[2] != "" {
-		for _, tok := range strings.Split(parts[2], ",") {
-			if id, pErr := strconv.ParseInt(tok, 10, 64); pErr == nil && id > 0 {
-				siblingIDs = append(siblingIDs, id)
-			}
-		}
+	return tid, idx, true
+}
+
+func encodeListCallback(page int, qKey string) []byte {
+	if page < 0 {
+		page = 0
 	}
-	return tid, idx, siblingIDs, true
+	return []byte(fmt.Sprintf("%s%d:%s", callbackListPrefix, page, qKey))
+}
+
+func parseCatalogListCallback(data string) (page int, qKey string, ok bool) {
+	if !strings.HasPrefix(data, callbackListPrefix) {
+		return 0, "", false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(data, callbackListPrefix), ":", 2)
+	if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
+		return 0, "", false
+	}
+	p, err := strconv.Atoi(parts[0])
+	if err != nil || p < 0 {
+		return 0, "", false
+	}
+	return p, parts[1], true
 }
 
 func stripCommandArg(text string) string {

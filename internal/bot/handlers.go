@@ -72,11 +72,14 @@ type Handler struct {
 	catalog  CatalogIndexer
 	searcher CatalogSearcher
 
-	limitersMu   sync.Mutex
-	limiters     *lru.Cache[int64, *rate.Limiter]
-	lastRateLim  int
-	broadcasting atomic.Bool
-	apkPublishSF singleflight.Group
+	limitersMu    sync.Mutex
+	limiters      *lru.Cache[int64, *rate.Limiter]
+	lastRateLim   int
+	searchMu      sync.Mutex
+	searchSeq     uint64
+	searchQueries *lru.Cache[string, string]
+	broadcasting  atomic.Bool
+	apkPublishSF  singleflight.Group
 }
 
 // AttachDB enables persistent user directory, bans, and broadcast support on Handler.
