@@ -38,6 +38,7 @@ type RuntimeSettings struct {
 	BaseURL              string   `json:"base_url"`
 	LinkTTL              string   `json:"link_ttl"`
 	StreamPrefetchChunks int      `json:"stream_prefetch_chunks"`
+	StreamStripeBots     int      `json:"stream_stripe_bots"`
 	MaxConcurrentStreams int      `json:"max_concurrent_streams"`
 	MaxStreamsPerIP      int      `json:"max_streams_per_ip"`
 	ChunkCacheMB         int      `json:"chunk_cache_mb"`
@@ -81,6 +82,7 @@ type RuntimePatch struct {
 	BaseURL              *string  `json:"base_url,omitempty"`
 	LinkTTL              *string  `json:"link_ttl,omitempty"`
 	StreamPrefetchChunks *int     `json:"stream_prefetch_chunks,omitempty"`
+	StreamStripeBots     *int     `json:"stream_stripe_bots,omitempty"`
 	MaxConcurrentStreams *int     `json:"max_concurrent_streams,omitempty"`
 	MaxStreamsPerIP      *int     `json:"max_streams_per_ip,omitempty"`
 	ChunkCacheMB         *int     `json:"chunk_cache_mb,omitempty"`
@@ -133,6 +135,7 @@ type BootSummary struct {
 	BotMode             string `json:"bot_mode"`
 	StreamAppOnly       bool   `json:"stream_app_only"`
 	NodeKey             string `json:"node_key"`
+	MainBaseURL         string `json:"main_base_url,omitempty"`
 	DatabaseMode        string `json:"database_mode"`
 	SessionDir          string `json:"session_dir"`
 	DataDir             string `json:"data_dir"`
@@ -299,6 +302,9 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 	if rt.StreamPrefetchChunks >= 1 && rt.StreamPrefetchChunks <= 32 {
 		c.StreamPrefetchChunks = rt.StreamPrefetchChunks
 	}
+	if rt.StreamStripeBots >= 0 && rt.StreamStripeBots <= 8 {
+		c.StreamStripeBots = rt.StreamStripeBots
+	}
 	if rt.MaxConcurrentStreams >= 1 && rt.MaxConcurrentStreams <= 2048 {
 		c.MaxConcurrentStreams = rt.MaxConcurrentStreams
 	}
@@ -418,6 +424,7 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		BaseURL:              c.BaseURL,
 		LinkTTL:              ttlStr,
 		StreamPrefetchChunks: c.StreamPrefetchChunks,
+		StreamStripeBots:     clampStripeBotsEnv(c.StreamStripeBots),
 		MaxConcurrentStreams: c.MaxConcurrentStreams,
 		MaxStreamsPerIP:      c.MaxStreamsPerIP,
 		ChunkCacheMB:         c.ChunkCacheMB,
@@ -550,6 +557,12 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 			return next, errors.New("stream_prefetch_chunks must be between 1 and 32")
 		}
 		next.StreamPrefetchChunks = *p.StreamPrefetchChunks
+	}
+	if p.StreamStripeBots != nil {
+		if *p.StreamStripeBots < 0 || *p.StreamStripeBots > 8 {
+			return next, errors.New("stream_stripe_bots must be between 0 (auto) and 8")
+		}
+		next.StreamStripeBots = *p.StreamStripeBots
 	}
 	if p.MaxConcurrentStreams != nil {
 		if *p.MaxConcurrentStreams < 1 || *p.MaxConcurrentStreams > 2048 {
@@ -1170,6 +1183,30 @@ func (c *Config) IsStreamAppOnly() bool {
 	return c.StreamAppOnly
 }
 
+func (c *Config) GetMainBaseURL() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.MainBaseURL
+}
+
+func (c *Config) GetStreamStripeBots() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return clampStripeBotsEnv(c.StreamStripeBots)
+}
+
+func (c *Config) GetEffectiveStreamStripeBots() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.StreamStripeBots > 0 {
+		return clampStripeBotsEnv(c.StreamStripeBots)
+	}
+	if c.StreamAppOnly || c.MaxConcurrentStreams >= 44 || c.ChunkCacheMB >= 64 {
+		return 3
+	}
+	return 2
+}
+
 func (c *Config) GetWorkerNodes() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1332,6 +1369,7 @@ func (c *Config) GetBootSummary() BootSummary {
 		BotMode:             c.effectiveBotModeLocked(),
 		StreamAppOnly:       c.StreamAppOnly,
 		NodeKey:             c.nodeKeyLocked(),
+		MainBaseURL:         c.MainBaseURL,
 		DatabaseMode:        dbMode,
 		SessionDir:          c.SessionDir,
 		DataDir:             c.DataDir,
@@ -1351,6 +1389,7 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "BASE_URL=%s\n", rt.BaseURL)
 	fmt.Fprintf(&sb, "LINK_TTL=%s\n", rt.LinkTTL)
 	fmt.Fprintf(&sb, "STREAM_PREFETCH_CHUNKS=%d\n", rt.StreamPrefetchChunks)
+	fmt.Fprintf(&sb, "STREAM_STRIPE_BOTS=%d\n", rt.StreamStripeBots)
 	fmt.Fprintf(&sb, "MAX_CONCURRENT_STREAMS=%d\n", rt.MaxConcurrentStreams)
 	fmt.Fprintf(&sb, "MAX_STREAMS_PER_IP=%d\n", rt.MaxStreamsPerIP)
 	fmt.Fprintf(&sb, "CHUNK_CACHE_MB=%d\n", rt.ChunkCacheMB)

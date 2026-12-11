@@ -393,14 +393,17 @@ func strconvItoa(v int) string {
 
 // WatchViewData holds sanitized values rendered into /watch/{token}.
 type WatchViewData struct {
-	BrandName       string
-	FileName        string
-	FileExt         string
-	FormattedSize   string
-	MimeType        string
-	EngineTier      string
-	StreamURL       string
-	DownloadURL     string
+	BrandName        string
+	FileName         string
+	FileExt          string
+	FormattedSize    string
+	MimeType         string
+	EngineTier       string
+	StreamURL        string
+	PrimaryStreamURL string
+	PreconnectOrigin string
+	StreamMirrors    []string
+	DownloadURL      string
 	APKDownloadURL  string
 	AppVersion      string
 	TelegramBotURL  string
@@ -436,6 +439,11 @@ func RenderWatchHTML(d WatchViewData) string {
 	safeMime := html.EscapeString(d.MimeType)
 	safeEngine := html.EscapeString(d.EngineTier)
 	safeStream := html.EscapeString(d.StreamURL)
+	primaryStream := strings.TrimSpace(d.PrimaryStreamURL)
+	if primaryStream == "" {
+		primaryStream = d.StreamURL
+	}
+	safePrimaryStream := html.EscapeString(primaryStream)
 	safeDL := html.EscapeString(d.DownloadURL)
 	safeVType := html.EscapeString(d.VideoSourceType)
 
@@ -447,7 +455,7 @@ func RenderWatchHTML(d WatchViewData) string {
 		mediaTypeIcon = iconBadgeVideoSVG
 		theaterBtn = `<button type="button" class="icon-btn" id="theaterBtn" title="Toggle theater width">` + iconTheaterSVG + `<span>Theater</span></button>`
 		mediaBlock = `<div class="player-shell"><div class="player-wrap"><video id="player" controls playsinline preload="metadata"><source id="playerSource" src="` +
-			safeStream + `" type="` + safeVType + `">Your browser cannot play this video inline.</video></div>` +
+			safePrimaryStream + `" type="` + safeVType + `">Your browser cannot play this video inline.</video></div>` +
 			`<div class="player-bar"><div class="quick-controls">` +
 			`<button type="button" class="mini-btn" id="seekBackBtn" title="Rewind 10 seconds">` + iconSeekBackSVG + `<span>-10s</span></button>` +
 			`<button type="button" class="mini-btn" id="seekFwdBtn" title="Forward 10 seconds">` + iconSeekFwdSVG + `<span>+10s</span></button>` +
@@ -458,10 +466,10 @@ func RenderWatchHTML(d WatchViewData) string {
 	case d.IsAudio:
 		mediaTypeIcon = iconBadgeAudioSVG
 		mediaBlock = `<div class="audio-wrap" id="audioCard"><div class="audio-hero"><div class="audio-disc">` + iconDiscSVG + `</div><div class="audio-meta"><div class="audio-tag">High-Bitrate Direct Audio</div><div class="audio-name">` + safeFile + `</div></div></div><audio id="player" controls preload="metadata"><source id="playerSource" src="` +
-			safeStream + `" type="` + safeMime + `"></audio></div>`
+			safePrimaryStream + `" type="` + safeMime + `"></audio></div>`
 	case d.IsImage:
 		mediaTypeIcon = iconBadgeImageSVG
-		mediaBlock = `<div class="image-wrap"><img src="` + safeStream + `" alt="` + safeFile + `" loading="eager"></div>`
+		mediaBlock = `<div class="image-wrap"><img src="` + safePrimaryStream + `" alt="` + safeFile + `" loading="eager"></div>`
 	default:
 		mediaTypeIcon = iconBadgeFileSVG
 		mediaBlock = `<div class="file-box"><div class="file-box-emblem">` + safeExt + `</div><div class="file-box-title">Ready for Multi-Thread Download</div><div class="file-box-sub">Full HTTP Range &amp; multi-connection resume active for FDM, 1DM, IDM, Aria2, and browsers.</div></div>`
@@ -477,8 +485,18 @@ func RenderWatchHTML(d WatchViewData) string {
 	}
 
 	jsStream, _ := json.Marshal(d.StreamURL)
+	mirrors := d.StreamMirrors
+	if len(mirrors) == 0 {
+		mirrors = []string{primaryStream}
+	}
+	jsMirrors, _ := json.Marshal(mirrors)
 	jsDL, _ := json.Marshal(d.DownloadURL)
 	jsFile, _ := json.Marshal(d.FileName)
+
+	preconnectTag := ""
+	if origin := strings.TrimSpace(d.PreconnectOrigin); strings.HasPrefix(origin, "https://") || strings.HasPrefix(origin, "http://") {
+		preconnectTag = "\n  <link rel=\"preconnect\" href=\"" + html.EscapeString(origin) + "\" crossorigin>"
+	}
 
 	var appCTAs []string
 	if strings.TrimSpace(d.APKDownloadURL) != "" {
@@ -509,6 +527,7 @@ func RenderWatchHTML(d WatchViewData) string {
 		"__MIME__", safeMime,
 		"__ENGINE__", safeEngine,
 		"__OG_TYPE__", ogType,
+		"__PRECONNECT_LINK__", preconnectTag,
 		"__STREAM_URL__", safeStream,
 		"__DOWNLOAD_URL__", safeDL,
 		"__MEDIA_ICON__", mediaTypeIcon,
@@ -519,6 +538,7 @@ func RenderWatchHTML(d WatchViewData) string {
 		"__EXTERNAL_PLAYERS__", extPlayers,
 		"__APP_PROMO_CARD__", appPromoHTML,
 		"__JS_STREAM_URL__", string(jsStream),
+		"__JS_STREAM_MIRRORS__", string(jsMirrors),
 		"__JS_DOWNLOAD_URL__", string(jsDL),
 		"__JS_FILENAME__", string(jsFile),
 	)
