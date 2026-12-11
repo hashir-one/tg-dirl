@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -712,6 +713,108 @@ func TestClusterHeartbeatEndpointAndVLCAffinityRouting(t *testing.T) {
 	loc3 := r3.Header.Get("Location")
 	if !strings.HasPrefix(loc3, peerPrefix) {
 		t.Fatalf("expected saturated %q to break affinity to peer %q, got %q", saturatedURL, peerPrefix, loc3)
+	}
+}
+
+func TestGzipCompressionAndPageSpeedHeaders(t *testing.T) {
+	payload := bytes.Repeat([]byte("M"), 2048)
+	cfg := &config.Config{
+		Port:                 "0",
+		BrandName:            "AuroraPlay",
+		MaxConcurrentStreams: 10,
+		MaxStreamsPerIP:      10,
+	}
+	signer := tgcrypto.NewSigner([]byte("gzip-pagespeed-secret"))
+	meta := &tginternal.FileMeta{
+		MsgID:    88,
+		FileName: "sample.mkv",
+		Size:     int64(len(payload)),
+		MimeType: "video/x-matroska",
+		ModTime:  time.Now().UTC(),
+	}
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{meta: meta}, &fakeRangeStreamer{payload: payload}, func() bool { return true })
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Disable stdlib auto-decompression so we verify exact wire Content-Encoding header & compressed bytes.
+	rawClient := &http.Client{
+		Transport: &http.Transport{DisableCompression: true},
+	}
+
+	// 1. GET / home.html compresses cleanly with gzip and sets PageSpeed / bfcache headers.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Accept-Encoding", "gzip")
+	res, err := rawClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /, got %d", res.StatusCode)
+	}
+	if ce := res.Header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("expected Content-Encoding: gzip on home.html, got %q", ce)
+	}
+	if cc := res.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("expected bfcache-friendly Cache-Control: no-cache, got %q", cc)
+	}
+	gzr, err := gzip.NewReader(bytes.NewReader(rawBody))
+	if err != nil {
+		t.Fatalf("gzip reader failed: %v", err)
+	}
+	plainHTML, err := io.ReadAll(gzr)
+	_ = gzr.Close()
+	if err != nil {
+		t.Fatalf("decompress failed: %v", err)
+	}
+	htmlStr := string(plainHTML)
+	for _, want := range []string{
+		`<meta name="description"`,
+		`<link rel="preconnect" href="https://image.tmdb.org" crossorigin>`,
+		`AuroraPlay`,
+	} {
+		if !strings.Contains(htmlStr, want) {
+			t.Fatalf("expected %q in decompressed home.html", want)
+		}
+	}
+
+	// 2. GET /api/public/updates returns compressed JSON.
+	uReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/public/updates", nil)
+	uReq.Header.Set("Accept-Encoding", "gzip")
+	uRes, err := rawClient.Do(uReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = uRes.Body.Close()
+	if uRes.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected Content-Encoding: gzip on /api/public/updates, got %q", uRes.Header.Get("Content-Encoding"))
+	}
+
+	// 3. GET /robots.txt returns 200 OK Allow: /.
+	rRes, err := rawClient.Get(ts.URL + "/robots.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rBody, _ := io.ReadAll(rRes.Body)
+	_ = rRes.Body.Close()
+	if rRes.StatusCode != http.StatusOK || !strings.Contains(string(rBody), "Allow: /") {
+		t.Fatalf("unexpected /robots.txt response: status=%d body=%q", rRes.StatusCode, string(rBody))
+	}
+
+	// 4. Streaming media /dl/ must NEVER be gzip-compressed.
+	tok, _ := signer.Sign(88, 0)
+	dlReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/dl/"+tok+"/sample.mkv", nil)
+	dlReq.Header.Set("Accept-Encoding", "gzip")
+	dlRes, err := rawClient.Do(dlReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlBody, _ := io.ReadAll(dlRes.Body)
+	_ = dlRes.Body.Close()
+	if dlRes.Header.Get("Content-Encoding") != "" || !bytes.Equal(dlBody, payload) {
+		t.Fatalf("expected raw uncompressed media download, got ce=%q len=%d", dlRes.Header.Get("Content-Encoding"), len(dlBody))
 	}
 }
 
