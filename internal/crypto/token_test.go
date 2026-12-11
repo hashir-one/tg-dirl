@@ -188,3 +188,32 @@ func TestAdminDynamicSSOTokens(t *testing.T) {
 		t.Fatalf("expected ErrExpiredToken after expiry, got %v", err)
 	}
 }
+
+func TestClusterPayloadHMACSigningAndSkew(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	signer := NewSigner([]byte("cluster-secret-key-shared"))
+	signer.now = func() time.Time { return now }
+
+	body := []byte(`{"url":"https://node3.hxdev.in","bot_ready":10,"active_streams":3}`)
+	sig := signer.SignClusterPayload(now.Unix(), body)
+	if len(sig) != 64 {
+		t.Fatalf("expected 64-char hex HMAC signature, got %q", sig)
+	}
+	if !signer.VerifyClusterPayload(now.Unix(), body, sig, 30*time.Second) {
+		t.Fatal("expected valid fresh cluster heartbeat signature to pass")
+	}
+	// Wrong secret fails.
+	other := NewSigner([]byte("different-secret"))
+	other.now = signer.now
+	if other.VerifyClusterPayload(now.Unix(), body, sig, 30*time.Second) {
+		t.Fatal("expected mismatched secret to fail")
+	}
+	// Expired timestamp fails.
+	if signer.VerifyClusterPayload(now.Unix()-45, body, sig, 30*time.Second) {
+		t.Fatal("expected stale timestamp beyond maxSkew to fail")
+	}
+	// Tampered body fails.
+	if signer.VerifyClusterPayload(now.Unix(), []byte(`{"url":"https://evil.test"}`), sig, 30*time.Second) {
+		t.Fatal("expected tampered body to fail")
+	}
+}

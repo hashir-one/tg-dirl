@@ -309,3 +309,46 @@ func TestTieredStreamWorkerConfigAndPatchPersistence(t *testing.T) {
 		t.Fatalf("expected keep-alive targets to cover Tier-1 + Tier-2 nodes, got %v", targets)
 	}
 }
+
+func TestMainBaseURLAndStreamStripeBotsConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DATA_DIR", tmpDir)
+	t.Setenv("API_ID", "123456")
+	t.Setenv("API_HASH", "test-api-hash")
+	t.Setenv("BOT_TOKEN", "123:testbot")
+	t.Setenv("LOG_CHANNEL", "-1006006405126")
+	t.Setenv("BOT_MODE", "worker")
+	t.Setenv("MAIN_BASE_URL", "https://oracle.hxdev.in/")
+	t.Setenv("MAX_CONCURRENT_STREAMS", "32")
+	t.Setenv("CHUNK_CACHE_MB", "16")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.GetMainBaseURL() != "https://oracle.hxdev.in" {
+		t.Fatalf("unexpected MainBaseURL: %q", cfg.GetMainBaseURL())
+	}
+	if cfg.GetStreamStripeBots() != 0 || cfg.GetEffectiveStreamStripeBots() != 2 {
+		t.Fatalf("expected auto stripe=2 on <=512MB profile, got raw=%d eff=%d", cfg.GetStreamStripeBots(), cfg.GetEffectiveStreamStripeBots())
+	}
+
+	// Explicit patch to 4 bots overrides auto cleanly and persists.
+	four := 4
+	if _, err := cfg.ApplyRuntimePatch(RuntimePatch{StreamStripeBots: &four}); err != nil {
+		t.Fatalf("ApplyRuntimePatch stream_stripe_bots failed: %v", err)
+	}
+	reloaded, err := Load("")
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if reloaded.GetEffectiveStreamStripeBots() != 4 {
+		t.Fatalf("expected persisted stripe bots=4, got %d", reloaded.GetEffectiveStreamStripeBots())
+	}
+
+	// Resetting to 0 on 2GB node auto-selects 3.
+	vpsCfg := &Config{MaxConcurrentStreams: 48, ChunkCacheMB: 128}
+	if vpsCfg.GetEffectiveStreamStripeBots() != 3 {
+		t.Fatalf("expected auto stripe=3 on 2GB profile, got %d", vpsCfg.GetEffectiveStreamStripeBots())
+	}
+}

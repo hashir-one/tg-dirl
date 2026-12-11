@@ -31,6 +31,7 @@ type Config struct {
 	BotMode         string // "full" (default) or "worker"
 	StreamAppOnly   bool   // Dedicated app-stream worker: rejects /dl/, metalink, and non-AuroraPlay UA
 	NodeID          string
+	MainBaseURL     string // Optional Main server URL for real-time worker push heartbeats
 	DatabaseURL     string
 	SessionDir      string
 	DataDir         string
@@ -73,6 +74,7 @@ type Config struct {
 	BaseURL                    string
 	LinkTTL                    time.Duration
 	StreamPrefetchChunks       int
+	StreamStripeBots           int // 0=auto (2 on <=512MB, 3 on 2GB+ VPS), or explicit 1..8 bots striped per stream
 	MaxInflightChunksPerWorker int64
 	MaxConcurrentStreams       int
 	MaxStreamsPerIP            int
@@ -152,6 +154,7 @@ func Load(envFile string) (*Config, error) {
 		BotMode:                    strings.ToLower(getEnvDefault("BOT_MODE", "full")),
 		StreamAppOnly:              getEnvBool("STREAM_APP_ONLY", false),
 		NodeID:                     strings.TrimSpace(os.Getenv("NODE_ID")),
+		MainBaseURL:                normalizeSingleURL(os.Getenv("MAIN_BASE_URL")),
 		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		SessionDir:                 strings.TrimSpace(os.Getenv("SESSION_DIR")),
 		DataDir:                    strings.TrimSpace(os.Getenv("DATA_DIR")),
@@ -171,6 +174,7 @@ func Load(envFile string) (*Config, error) {
 		AppReleaseNotes:            strings.TrimSpace(os.Getenv("APP_RELEASE_NOTES")),
 		TGFilePoolSize:             getEnvInt("TG_FILE_POOL_SIZE", 4),
 		StreamPrefetchChunks:       getEnvInt("STREAM_PREFETCH_CHUNKS", 4),
+		StreamStripeBots:           clampStripeBotsEnv(getEnvInt("STREAM_STRIPE_BOTS", 0)),
 		MaxInflightChunksPerWorker: getEnvInt64("MAX_INFLIGHT_CHUNKS_PER_WORKER", 16),
 		MaxConcurrentStreams:       getEnvInt("MAX_CONCURRENT_STREAMS", 64),
 		MaxStreamsPerIP:            getEnvInt("MAX_STREAMS_PER_IP", 32),
@@ -409,6 +413,24 @@ func getEnvInt64(key string, def int64) int64 {
 		return def
 	}
 	return v
+}
+
+func clampStripeBotsEnv(v int) int {
+	if v <= 0 {
+		return 0
+	}
+	if v > 8 {
+		return 8
+	}
+	return v
+}
+
+func normalizeSingleURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" || (!strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
+		return ""
+	}
+	return u
 }
 
 func clampInt(v, minV, maxV int) int {

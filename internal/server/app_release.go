@@ -174,7 +174,7 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 		}
 
 		clientIP := extractClientIP(r)
-		releaseSlot, ok := s.acquireStreamSlot(clientIP)
+		releaseSlot, ok := s.acquireStreamSlot(clientIP, "attachment")
 		if !ok {
 			h.Set("Retry-After", "5")
 			http.Error(w, "Too many concurrent streams. Retry shortly.", http.StatusTooManyRequests)

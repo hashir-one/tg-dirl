@@ -477,6 +477,83 @@ func (p *Pool) AcquireWorker(exclude map[string]bool) (*Worker, error) {
 	return p.pickBest(bots, exclude)
 }
 
+// AcquireDistinctWorkers selects up to count distinct healthy (non-cooldown) workers
+// ordered least-loaded first for multi-bot parallel chunk striping.
+func (p *Pool) AcquireDistinctWorkers(exclude map[string]bool, count int) ([]*Worker, error) {
+	if count <= 1 {
+		w, err := p.AcquireWorker(exclude)
+		if err != nil {
+			return nil, err
+		}
+		return []*Worker{w}, nil
+	}
+	p.mu.RLock()
+	bots := append([]*Worker(nil), p.botWorkers...)
+	p.mu.RUnlock()
+
+	first, err := p.pickBest(bots, exclude)
+	if err != nil {
+		return nil, err
+	}
+	chosen := make([]*Worker, 0, count)
+	chosen = append(chosen, first)
+
+	seen := make(map[string]bool, len(exclude)+count)
+	for k, v := range exclude {
+		if v {
+			seen[k] = true
+		}
+	}
+	seen[first.ID] = true
+
+	now := time.Now()
+	for len(chosen) < count {
+		var next *Worker
+		var bestLoad int64 = 1<<62 - 1
+		for _, w := range bots {
+			if seen[w.ID] || !w.IsHealthy(now) {
+				continue
+			}
+			load := w.ActiveStreams()
+			if load < bestLoad {
+				next = w
+				bestLoad = load
+			}
+		}
+		if next == nil {
+			break
+		}
+		seen[next.ID] = true
+		chosen = append(chosen, next)
+	}
+	return chosen, nil
+}
+
+// BotHealthSummary returns connected bot pool counts: total connected, currently ready
+// (not on cooldown), and currently resting in FLOOD_WAIT cooldown.
+func (p *Pool) BotHealthSummary() (total, ready, cooldown int) {
+	if p == nil {
+		return 0, 0, 0
+	}
+	p.mu.RLock()
+	bots := append([]*Worker(nil), p.botWorkers...)
+	p.mu.RUnlock()
+
+	now := time.Now().UnixNano()
+	for _, w := range bots {
+		if w == nil || !w.healthy.Load() {
+			continue
+		}
+		total++
+		if now >= w.cooldownUntil.Load() && now >= w.floodUntil.Load() {
+			ready++
+		} else {
+			cooldown++
+		}
+	}
+	return total, ready, cooldown
+}
+
 func (p *Pool) pickBest(candidates []*Worker, exclude map[string]bool) (*Worker, error) {
 	if len(candidates) == 0 {
 		return nil, ErrNoHealthyWorker

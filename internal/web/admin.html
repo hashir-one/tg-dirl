@@ -384,6 +384,11 @@
                 <div class="hint">Recommended: 2 with MULTI_TOKENS (or 3 with 1 bot) for max speed without FLOOD_WAIT.</div>
               </div>
               <div class="field">
+                <label for="sStripeBots">Stream Stripe Bots (0 = Auto)</label>
+                <input id="sStripeBots" class="input" type="number" min="0" max="8" required>
+                <div class="hint">Bots striped per &ge;8 MiB stream. 0 auto-picks 2 on Koyeb / 3 on 2 GB VPS.</div>
+              </div>
+              <div class="field">
                 <label for="sMaxStreams">Max Concurrent Streams</label>
                 <input id="sMaxStreams" class="input" type="number" min="1" max="2048" required>
               </div>
@@ -709,7 +714,7 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Node URL</th><th>Tier</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots</th><th>Active / Max Streams</th><th>Latency</th><th>Last Check</th><th>Admin</th></tr>
+                <tr><th>Node URL</th><th>Tier</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots (Ready)</th><th>Streams (Play/DL)</th><th>Speed / TTFB</th><th>RSS / Score</th><th>Sync / Latency</th><th>Admin</th></tr>
               </thead>
               <tbody id="remoteWorkersTable"></tbody>
             </table>
@@ -1103,7 +1108,7 @@
         if (!nodes.length) {
           const tr = document.createElement('tr');
           const td = el('td', 'No remote worker nodes configured. Add STREAM_WORKER_NODES or WORKER_NODES under Settings.');
-          td.colSpan = 10;
+          td.colSpan = 11;
           td.style.color = 'var(--muted)';
           tr.appendChild(td);
           rBody.appendChild(tr);
@@ -1139,11 +1144,39 @@
             verTd.title = `Built: ${n.build_time}`;
           }
           tr.appendChild(verTd);
-          tr.appendChild(el('td', n.bot_workers ? `${n.bot_workers}` : '-', 'mono'));
-          const streamVal = n.max_concurrent_streams > 0 ? `${n.active_streams || 0} / ${n.max_concurrent_streams}` : `${n.active_streams || 0}`;
+
+          const botTotal = n.bot_total || n.bot_workers || 0;
+          const botReady = (typeof n.bot_ready === 'number' && botTotal > 0) ? n.bot_ready : (n.bot_workers || 0);
+          let botTxt = botTotal > 0 ? `${botReady}/${botTotal}` : '-';
+          if (n.bot_cooldown > 0) botTxt += ` (${n.bot_cooldown} cd)`;
+          tr.appendChild(el('td', botTxt, 'mono'));
+
+          const streamCap = n.max_concurrent_streams > 0 ? ` / ${n.max_concurrent_streams}` : '';
+          const streamVal = `${n.active_streams || 0}${streamCap} (${n.active_inline || 0}p/${n.active_downloads || 0}d)`;
           tr.appendChild(el('td', streamVal, 'mono'));
-          tr.appendChild(el('td', n.latency_ms ? `${n.latency_ms} ms` : '-', 'mono'));
-          tr.appendChild(el('td', n.last_checked ? new Date(n.last_checked).toLocaleTimeString() : '-'));
+
+          const mbps = n.ewma_chunk_bps > 0 ? `${(n.ewma_chunk_bps * 8 / 1e6).toFixed(1)} Mbps` : '-';
+          const ttfb = n.ewma_ttfb_ms > 0 ? `${n.ewma_ttfb_ms} ms` : '-';
+          tr.appendChild(el('td', `${mbps} / ${ttfb}`, 'mono'));
+
+          const memTxt = n.mem_limit_mb > 0 ? `${n.rss_mb || 0}/${n.mem_limit_mb}M` : (n.rss_mb > 0 ? `${n.rss_mb}M` : '-');
+          const scoreTxt = typeof n.load_score === 'number' && n.load_score > 0 ? n.load_score.toFixed(1) : '0';
+          tr.appendChild(el('td', `${memTxt} • ${scoreTxt}`, 'mono'));
+
+          const syncTd = document.createElement('td');
+          const srcLabel = (n.sync_source === 'push') ? 'Push' : 'Pull';
+          const syncBadge = el('span', srcLabel, 'badge ' + (n.sync_source === 'push' ? 'badge-ok' : ''));
+          syncTd.appendChild(syncBadge);
+          const latSpan = document.createElement('span');
+          latSpan.className = 'mono';
+          latSpan.style.marginLeft = '6px';
+          latSpan.textContent = n.latency_ms ? `${n.latency_ms}ms` : (n.last_checked ? new Date(n.last_checked).toLocaleTimeString() : '');
+          syncTd.appendChild(latSpan);
+          if (n.last_checked) {
+            syncTd.title = `Updated: ${new Date(n.last_checked).toLocaleTimeString()}`;
+          }
+          tr.appendChild(syncTd);
+
           const admTd = document.createElement('td');
           const ssoLink = el('a', 'Open Admin', 'btn btn-sm');
           ssoLink.href = `${ADMIN_BASE}/api/remote-workers/sso?url=${encodeURIComponent(n.url)}`;
@@ -1204,6 +1237,7 @@
           const d = await api(`${ADMIN_BASE}/api/settings`);
           const rt = d.runtime;
           document.getElementById('sPrefetch').value = rt.stream_prefetch_chunks;
+          document.getElementById('sStripeBots').value = rt.stream_stripe_bots || 0;
           document.getElementById('sMaxStreams').value = rt.max_concurrent_streams;
           document.getElementById('sMaxIP').value = rt.max_streams_per_ip;
           document.getElementById('sCacheMB').value = rt.chunk_cache_mb;
@@ -1292,6 +1326,7 @@
         e.preventDefault();
         const patch = {
           stream_prefetch_chunks: Number(document.getElementById('sPrefetch').value),
+          stream_stripe_bots: Number(document.getElementById('sStripeBots').value) || 0,
           max_concurrent_streams: Number(document.getElementById('sMaxStreams').value),
           max_streams_per_ip: Number(document.getElementById('sMaxIP').value),
           chunk_cache_mb: Number(document.getElementById('sCacheMB').value),

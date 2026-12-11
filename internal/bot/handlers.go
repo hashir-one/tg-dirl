@@ -454,13 +454,31 @@ func (h *Handler) buildStatsStyled(ctx context.Context) []styling.StyledTextOpti
 					if rn.Healthy {
 						streamTxt := fmt.Sprintf("%d active", rn.ActiveStreams)
 						if rn.MaxConcurrentStreams > 0 {
-							streamTxt = fmt.Sprintf("%d/%d active", rn.ActiveStreams, rn.MaxConcurrentStreams)
+							streamTxt = fmt.Sprintf("%d/%d active (%dp/%dd)", rn.ActiveStreams, rn.MaxConcurrentStreams, rn.ActiveInline, rn.ActiveDownloads)
+						}
+						botReady := rn.BotReady
+						botTotal := rn.BotTotal
+						if botTotal == 0 {
+							botTotal = rn.BotWorkers
+							botReady = rn.BotWorkers
+						}
+						speedTxt := ""
+						if rn.EWMAChunkBPS > 0 {
+							speedTxt = fmt.Sprintf(" • %.1f Mbps", float64(rn.EWMAChunkBPS)*8/1e6)
+						}
+						memTxt := ""
+						if rn.MemLimitMB > 0 && rn.RSSMB > 0 {
+							memTxt = fmt.Sprintf(" • %d/%dM", rn.RSSMB, rn.MemLimitMB)
+						}
+						syncTxt := "pull"
+						if rn.SyncSource == "push" {
+							syncTxt = "push"
 						}
 						opts = append(opts,
 							styling.Plain("\n• 🟢 "),
 							styling.Code(shortURL),
-							styling.Plain(fmt.Sprintf(" — %dms • %d %s • %s",
-								rn.LatencyMS, rn.BotWorkers, pluralWord(rn.BotWorkers, "bot", "bots"), streamTxt)),
+							styling.Plain(fmt.Sprintf(" — %s • %d/%d %s • %s%s%s • score %.1f",
+								syncTxt, botReady, botTotal, pluralWord(botTotal, "bot", "bots"), streamTxt, speedTxt, memTxt, rn.LoadScore)),
 						)
 					} else {
 						opts = append(opts,

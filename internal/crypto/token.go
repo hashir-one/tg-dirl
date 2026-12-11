@@ -368,3 +368,52 @@ func ContentDisposition(dispositionType, filename string) string {
 	encoded := strings.ReplaceAll(url.PathEscape(safe), "+", "%20")
 	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, dispositionType, fb, encoded)
 }
+
+func (s *Signer) clusterHMACKey() []byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte("tg-dirl-cluster-hb-v1:"))
+	_, _ = h.Write(s.key)
+	return h.Sum(nil)
+}
+
+// SignClusterPayload computes a hex-encoded HMAC-SHA256 signature over timestamp ts and payload
+// using a domain-separated subkey derived from SECRET_KEY.
+func (s *Signer) SignClusterPayload(ts int64, payload []byte) string {
+	if s == nil || len(s.key) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, s.clusterHMACKey())
+	var tsBuf [8]byte
+	binary.BigEndian.PutUint64(tsBuf[:], uint64(ts))
+	_, _ = mac.Write(tsBuf[:])
+	_, _ = mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyClusterPayload validates ts freshness within maxSkew and checks sigHex in constant time.
+func (s *Signer) VerifyClusterPayload(ts int64, payload []byte, sigHex string, maxSkew time.Duration) bool {
+	if s == nil || len(s.key) == 0 || ts <= 0 {
+		return false
+	}
+	if maxSkew <= 0 {
+		maxSkew = 30 * time.Second
+	}
+	now := s.now()
+	if s.now == nil {
+		now = time.Now()
+	}
+	delta := now.Unix() - ts
+	if delta < 0 {
+		delta = -delta
+	}
+	if time.Duration(delta)*time.Second > maxSkew {
+		return false
+	}
+	got, err := hex.DecodeString(strings.TrimSpace(sigHex))
+	if err != nil || len(got) != sha256.Size {
+		return false
+	}
+	expectedHex := s.SignClusterPayload(ts, payload)
+	expected, _ := hex.DecodeString(expectedHex)
+	return hmac.Equal(got, expected)
+}

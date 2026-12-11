@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"tg-dirl/internal/web"
 )
@@ -39,6 +41,36 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	tier := s.watchEngineLabel()
 	ext := strings.ToUpper(strings.TrimPrefix(path.Ext(meta.FileName), "."))
 
+	primaryStreamURL := streamURL
+	preconnectOrigin := ""
+	var streamMirrors []string
+	if !s.cfg.IsWorkerMode() && s.nodes != nil && s.cfg.GetWorkerRoutingMode() != "off" {
+		for _, origin := range s.nodes.HealthyWatchMirrors() {
+			clean := strings.TrimRight(origin, "/")
+			if clean == "" {
+				continue
+			}
+			streamMirrors = append(streamMirrors, fmt.Sprintf("%s/stream/%s/%s", clean, token, escapedName))
+		}
+		if len(streamMirrors) > 0 {
+			primaryStreamURL = streamMirrors[0]
+			preconnectOrigin = extractOrigin(primaryStreamURL)
+			streamMirrors = append(streamMirrors, streamURL+"?local=1")
+		}
+	}
+	if len(streamMirrors) == 0 {
+		streamMirrors = []string{streamURL}
+	}
+
+	if bw, ok := s.streamer.(BoundaryWarmer); ok && (isVideo || isAudio) && !s.cfg.IsMaintenanceMode() {
+		warmMeta := *meta
+		go func() {
+			wCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			bw.WarmBoundaryChunks(wCtx, &warmMeta)
+		}()
+	}
+
 	var botUser, tgURL string
 	if s.botUserFn != nil {
 		botUser = strings.TrimPrefix(strings.TrimSpace(s.botUserFn()), "@")
@@ -53,14 +85,17 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rendered := web.RenderWatchHTML(web.WatchViewData{
-		BrandName:       s.cfg.GetBrandName(),
-		FileName:        meta.FileName,
-		FileExt:         ext,
-		FormattedSize:   formatHumanBytes(meta.Size),
-		MimeType:        meta.MimeType,
-		EngineTier:      tier,
-		StreamURL:       streamURL,
-		DownloadURL:     downloadURL,
+		BrandName:        s.cfg.GetBrandName(),
+		FileName:         meta.FileName,
+		FileExt:          ext,
+		FormattedSize:    formatHumanBytes(meta.Size),
+		MimeType:         meta.MimeType,
+		EngineTier:       tier,
+		StreamURL:        streamURL,
+		PrimaryStreamURL: primaryStreamURL,
+		PreconnectOrigin: preconnectOrigin,
+		StreamMirrors:    streamMirrors,
+		DownloadURL:      downloadURL,
 		APKDownloadURL:  apkDLURL,
 		AppVersion:      rel.Version,
 		TelegramBotURL:  tgURL,
@@ -167,6 +202,14 @@ func classifyMediaForPlayer(name, mimeType string) (isVideo, isAudio, isImage bo
 	default:
 		return false, false, false, ""
 	}
+}
+
+func extractOrigin(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func formatHumanBytes(b int64) string {
