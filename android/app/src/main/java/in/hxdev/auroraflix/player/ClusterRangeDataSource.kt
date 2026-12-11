@@ -38,6 +38,10 @@ object ClusterRangeMath {
     const val PROBE_FAST_BYTES = 512L * 1024L           // 512 KiB fast initial/probe read routed locally on origin
     const val PREFETCH_AHEAD_CHUNKS = 3                 // 3 x 2 MiB = 6 MiB active multi-stream pipeline
     const val HEDGE_DELAY_MS = 1_800L                   // Soft deadline before hedging slow worker chunks
+    const val TIER1_SOLO_HEDGE_DELAY_MS = 3_400L        // Patient deadline when a single Tier-1 VPS serves long-haul DCs
+
+    fun hedgeDelayMs(isTier1Origin: Boolean, tier1Count: Int): Long =
+        if (isTier1Origin && tier1Count <= 1) TIER1_SOLO_HEDGE_DELAY_MS else HEDGE_DELAY_MS
 
     fun computeChunkEnd(start: Long, totalSize: Long, maxChunkBytes: Long = CHUNK_SIZE_BYTES): Long {
         val rawEnd = start + maxChunkBytes - 1L
@@ -174,6 +178,7 @@ class MirrorHostSelector {
         var inflight: Int = 0,
         var degradedUntilMs: Long = 0L,
         var consecutiveFailures: Int = 0,
+        var consecutiveHedgeLosses: Int = 0,
     )
 
     private val tier1Order = LinkedHashSet<String>()
@@ -204,6 +209,12 @@ class MirrorHostSelector {
 
     @Synchronized
     fun snapshotTier1Origins(): Set<String> = tier1Order.toSet()
+
+    @Synchronized
+    fun isTier1Origin(origin: String?): Boolean = origin != null && origin in tier1Order
+
+    @Synchronized
+    fun tier1Count(): Int = tier1Order.size
 
     @Synchronized
     fun addDiscoveredMirror(origin: String?) {
@@ -288,8 +299,24 @@ class MirrorHostSelector {
             .coerceIn(64_000.0, 40_000_000.0)
         st.ewmaBps = (st.ewmaBps * 0.60) + (measuredBps * 0.40)
         st.consecutiveFailures = 0
+        st.consecutiveHedgeLosses = 0
         if (nowMs >= st.degradedUntilMs || elapsedMs < 2_500L) {
             st.degradedUntilMs = 0L
+        }
+    }
+
+    @Synchronized
+    fun recordHedgeLoss(origin: String?, nowMs: Long) {
+        val key = origin ?: return
+        if (key !in tier1Order) {
+            recordDegraded(key, 45_000L, nowMs)
+            return
+        }
+        val st = stats.getOrPut(key) { HostStats(key, ewmaBps = 3_400_000.0) }
+        st.consecutiveHedgeLosses++
+        st.ewmaBps = (st.ewmaBps * 0.65).coerceAtLeast(250_000.0)
+        if (st.consecutiveHedgeLosses >= 2) {
+            st.degradedUntilMs = maxOf(st.degradedUntilMs, nowMs + 30_000L)
         }
     }
 
@@ -750,9 +777,13 @@ class ClusterRangeDataSource(
     }
 
     private fun awaitOrHedgeSegment(url: String, start: Long, primary: PrefetchHandle): ByteArray? {
-        // Fast path: most healthy chunks finish inside the 1.8s soft deadline.
+        // Patient soft deadline on solo Tier-1 node avoids premature overflow to Tier-2 on long-haul DCs.
+        val hedgeDelayMs = ClusterRangeMath.hedgeDelayMs(
+            isTier1Origin = factory.mirrorSelector.isTier1Origin(primary.targetOrigin),
+            tier1Count = factory.mirrorSelector.tier1Count(),
+        )
         try {
-            val seg = primary.future.get(ClusterRangeMath.HEDGE_DELAY_MS, TimeUnit.MILLISECONDS)
+            val seg = primary.future.get(hedgeDelayMs, TimeUnit.MILLISECONDS)
             if (seg.totalSize > 0L) totalFileSize = seg.totalSize
             return if (seg.bytes.isEmpty()) null else seg.bytes
         } catch (_: TimeoutException) {
@@ -819,7 +850,7 @@ class ClusterRangeDataSource(
         if (result != null) {
             if (winnerIsHedge.get()) {
                 primary.future.cancel(true)
-                factory.mirrorSelector.recordDegraded(primaryOriginKey, 45_000L, System.currentTimeMillis())
+                factory.mirrorSelector.recordHedgeLoss(primaryOriginKey, System.currentTimeMillis())
             } else {
                 hedgeFuture.cancel(true)
             }

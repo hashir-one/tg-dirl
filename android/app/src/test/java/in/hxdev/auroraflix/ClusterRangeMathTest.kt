@@ -231,5 +231,28 @@ class ClusterRangeMathTest {
         val recovered = selector.acquireBestOrigin("https://oracle.hxdev.in", now + 46_000L)
         assertEquals("https://node3.hxdev.in", recovered)
         selector.releaseInflight(recovered)
+
+        // Solo Tier-1 uses patient 3.4s hedge deadline; multi-Tier-1 / Tier-2 use 1.8s.
+        assertEquals(3_400L, ClusterRangeMath.hedgeDelayMs(isTier1Origin = true, tier1Count = 1))
+        assertEquals(1_800L, ClusterRangeMath.hedgeDelayMs(isTier1Origin = true, tier1Count = 2))
+        assertEquals(1_800L, ClusterRangeMath.hedgeDelayMs(isTier1Origin = false, tier1Count = 1))
+
+        // A single Tier-1 hedge loss does not immediately ban node3; two consecutive hedge losses trigger 30s cooldown.
+        val tHedge = now + 100_000L
+        selector.recordHedgeLoss("https://node3.hxdev.in", tHedge)
+        val stillTier1 = selector.acquireBestOrigin("https://oracle.hxdev.in", tHedge + 50L)
+        assertEquals("https://node3.hxdev.in", stillTier1)
+        selector.releaseInflight(stillTier1)
+
+        selector.recordHedgeLoss("https://node3.hxdev.in", tHedge + 100L)
+        val cooledDown = selector.acquireBestOrigin("https://oracle.hxdev.in", tHedge + 200L)
+        assertTrue(cooledDown == "https://node1.koyeb.app" || cooledDown == "https://node2.koyeb.app")
+        selector.releaseInflight(cooledDown)
+
+        // Real HTTP error still cools down immediately.
+        selector.recordSuccess("https://node3.hxdev.in", 2_097_152L, 900L, tHedge + 35_000L)
+        val restored = selector.acquireBestOrigin("https://oracle.hxdev.in", tHedge + 35_100L)
+        assertEquals("https://node3.hxdev.in", restored)
+        selector.releaseInflight(restored)
     }
 }
