@@ -215,7 +215,7 @@ func RenderHomeHTML(d HomeViewData) string {
 			art = spot.PosterURL
 		}
 		if art != "" {
-			spotArtHTML = `<img class="spotlight-bg" src="` + html.EscapeString(art) + `" alt="` + html.EscapeString(spot.Title) + `">`
+			spotArtHTML = `<img class="spotlight-bg" src="` + html.EscapeString(art) + `" alt="` + html.EscapeString(spot.Title) + `" fetchpriority="high" decoding="async" width="1280" height="720">`
 		}
 		spotTitle = html.EscapeString(spot.Title)
 		var parts []string
@@ -249,7 +249,7 @@ func RenderHomeHTML(d HomeViewData) string {
 		}
 		artHTML := `<div class="poster-fallback">` + html.EscapeString(monogram2(item.Title)) + `</div>`
 		if item.PosterURL != "" {
-			artHTML = `<img class="poster-img" loading="lazy" alt="` + html.EscapeString(item.Title) + `" src="` + html.EscapeString(item.PosterURL) + `">`
+			artHTML = `<img class="poster-img" loading="lazy" decoding="async" width="342" height="513" alt="` + html.EscapeString(item.Title) + `" src="` + html.EscapeString(item.PosterURL) + `">`
 		}
 		qBadge := ""
 		if qShort := compactQualityBadge(item.QualityLabel); qShort != "" {
