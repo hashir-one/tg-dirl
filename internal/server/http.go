@@ -164,6 +164,7 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /app/AuroraPlay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
+	mux.HandleFunc("GET /robots.txt", s.handleRobotsTxt)
 	mux.HandleFunc("POST /internal/cluster/heartbeat", s.handleClusterHeartbeat)
 
 	// Relocated & dynamically prefix-dispatched Admin Panel (legacy /admin returns 404).
@@ -241,7 +242,7 @@ func NewServerWithStreamer(
 
 	s.httpServer = &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           topHandler,
+		Handler:           gzipMiddleware(topHandler),
 		ReadHeaderTimeout: 15 * time.Second,
 		WriteTimeout:      0, // Disabled so multi-hour 4 GB IDM/FDM downloads are never terminated.
 		IdleTimeout:       120 * time.Second,
@@ -360,7 +361,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			Updates:         pubItems,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(pageHTML))
 		return
@@ -371,6 +372,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		"service": "tg-dirl",
 		"ready":   ready,
 	})
+}
+
+func (s *Server) handleRobotsTxt(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("User-agent: *\nAllow: /\n"))
 }
 
 func (s *Server) gatherPublicSnapshot(ctx context.Context) (db.CatalogPublicStats, []web.PublicIndexItem, int, int) {

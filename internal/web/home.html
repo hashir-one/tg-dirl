@@ -5,7 +5,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" id="metaThemeColor" content="#f5f2eb">
+  <meta name="description" content="__BRAND__ — Private high-speed media streaming, live archive catalog, Telegram bot delivery, and Android releases.">
+  <meta name="robots" content="index, follow">
   <title>__TITLE_BRAND__ — Streaming System &amp; Releases</title>
+  <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
+  <link rel="dns-prefetch" href="https://image.tmdb.org">
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3ClinearGradient id='aT' x1='18' y1='22' x2='88' y2='56' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2338BDF8'/%3E%3Cstop offset='52%25' stop-color='%2334D399'/%3E%3Cstop offset='100%25' stop-color='%23F6DF8A'/%3E%3C/linearGradient%3E%3ClinearGradient id='aM' x1='30' y1='30' x2='86' y2='62' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFF7D6'/%3E%3Cstop offset='55%25' stop-color='%23E6C35A'/%3E%3Cstop offset='100%25' stop-color='%23D4AF37'/%3E%3C/linearGradient%3E%3ClinearGradient id='aL' x1='24' y1='62' x2='84' y2='86' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%23825D0D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='%23050609'/%3E%3Cpath d='M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z' fill='url(%23aT)'/%3E%3Cpath d='M34 31L84 54L34 77C39 63 39 45 34 31Z' fill='url(%23aM)'/%3E%3Cpath d='M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z' fill='url(%23aL)'/%3E%3Cpath d='M39 42L67 54L39 66Z' fill='%230A0B10'/%3E%3C/svg%3E">
   <style>
@@ -520,18 +524,16 @@
       animation: none;
     }
 
-    /* Hero Choreography & Living Spotlight Layout */
+    /* Hero Choreography & Living Spotlight Layout (GPU-composited; zero paint delay) */
     @keyframes heroReveal {
       0% {
-        opacity: 0;
-        transform: translateY(18px) scale(0.985);
-        filter: blur(6px);
+        opacity: 1;
+        transform: translate3d(0, 10px, 0);
       }
 
       100% {
         opacity: 1;
-        transform: translateY(0) scale(1);
-        filter: blur(0);
+        transform: translate3d(0, 0, 0);
       }
     }
 
@@ -1123,13 +1125,13 @@
 
     @keyframes cardFadeUp {
       from {
-        opacity: 0;
-        transform: translateY(10px);
+        opacity: 0.96;
+        transform: translate3d(0, 6px, 0);
       }
 
       to {
         opacity: 1;
-        transform: translateY(0);
+        transform: translate3d(0, 0, 0);
       }
     }
 
@@ -1268,6 +1270,8 @@
     .reveal-sec {
       opacity: 1;
       transform: none;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 520px;
       transition: opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1), transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
@@ -1836,6 +1840,16 @@
         transform: translateY(0);
       }
 
+      .aura-orb {
+        filter: none;
+        animation: none;
+        will-change: auto;
+      }
+
+      .hero-aura-ring {
+        display: none;
+      }
+
       .toast {
         left: 14px;
         right: 14px;
@@ -2249,6 +2263,9 @@
             const img = document.createElement('img');
             img.className = 'poster-img';
             img.loading = 'lazy';
+            img.decoding = 'async';
+            img.width = 342;
+            img.height = 513;
             img.alt = escText(item.title);
             img.src = item.poster_url;
             card.appendChild(img);
@@ -2445,6 +2462,9 @@
         if (!bgImg && spotBox && item.poster_url) {
           bgImg = document.createElement('img');
           bgImg.className = 'spotlight-bg';
+          bgImg.decoding = 'async';
+          bgImg.width = 1280;
+          bgImg.height = 720;
           spotBox.insertBefore(bgImg, spotBox.firstChild);
         }
         if (bgImg && item.poster_url) {
