@@ -189,6 +189,15 @@ func runServer(envPath string) error {
 	httpSrv.AttachBotUsernameFn(pool.PrimaryUsername)
 	httpSrv.AttachKeepAlive(keepAlive)
 	keepAlive.Start(ctx)
+	if mainURL := cfg.GetMainBaseURL(); mainURL != "" {
+		hbPusher := state.NewHeartbeatPusher(mainURL, cfg.GetBaseURL(), signer, httpSrv.BuildHeartbeatPayload, log)
+		if hbPusher != nil {
+			streamer.SetEventHook(hbPusher.NotifyEvent)
+			httpSrv.AttachHeartbeatNotifier(hbPusher.NotifyEvent)
+			hbPusher.Start(ctx)
+			log.Info("Cluster push heartbeat enabled", zap.String("main_base_url", mainURL))
+		}
+	}
 	var catSvc *catalog.Service
 	if cfg.IsWorkerMode() {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")

@@ -335,3 +335,101 @@ func TestStreamRangeSubChunkFastPathForSmallProbes(t *testing.T) {
 		t.Fatalf("expected 1 sub-chunk fetch and 0 full-chunk fetches, got sub=%d full=%d", sf.subCalls, sf.fullHits)
 	}
 }
+
+type multiBotMockFetcher struct {
+	*mockChunkFetcher
+	workerHits map[string]int
+}
+
+func (m *multiBotMockFetcher) AcquireStreamWorkers(_ context.Context, _ int64, exclude map[string]bool, count int) ([]AcquiredWorker, error) {
+	candidates := []string{"user-1", "user-2", "user-3"}
+	var out []AcquiredWorker
+	for _, id := range candidates {
+		if exclude != nil && exclude[id] {
+			continue
+		}
+		out = append(out, AcquiredWorker{WorkerID: id, Release: func() {}})
+		if len(out) >= count {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no workers left")
+	}
+	return out, nil
+}
+
+func (m *multiBotMockFetcher) FetchChunk(ctx context.Context, workerID string, meta *tginternal.FileMeta, chunkIdx int64, dst []byte) (int, error) {
+	m.mu.Lock()
+	if m.workerHits == nil {
+		m.workerHits = make(map[string]int)
+	}
+	m.workerHits[workerID]++
+	m.mu.Unlock()
+	return m.mockChunkFetcher.FetchChunk(ctx, workerID, meta, chunkIdx, dst)
+}
+
+func TestStreamRangeMultiBotStripingAndBoundaryWarm(t *testing.T) {
+	const totalSize int64 = 10 * ChunkSize
+	meta := &tginternal.FileMeta{MsgID: 888, Size: totalSize}
+
+	// Verify WarmBoundaryChunks populates opening (0) and tail (9) chunks in RAM cleanly.
+	warmBase := &mockChunkFetcher{fileSize: totalSize, failFileRefOn: -1, floodWaitOn: -1}
+	warmFetcher := &multiBotMockFetcher{mockChunkFetcher: warmBase}
+	warmStreamer := NewStreamer(&config.Config{
+		StreamPrefetchChunks: 3,
+		StreamStripeBots:     3,
+		ChunkCacheMB:         16,
+	}, zap.NewNop(), warmFetcher)
+
+	warmStreamer.WarmBoundaryChunks(context.Background(), meta)
+	warmBase.mu.Lock()
+	firstWarmCount := len(warmBase.requested)
+	warmBase.mu.Unlock()
+	if firstWarmCount != 2 {
+		t.Fatalf("expected 2 boundary chunks fetched on warm, got %d (%v)", firstWarmCount, warmBase.requested)
+	}
+	if _, ok := warmStreamer.cache.Get(ChunkKey{ChannelID: 0, MsgID: 888, Index: 0}); !ok {
+		t.Fatalf("expected chunk 0 to be cached after WarmBoundaryChunks")
+	}
+	if _, ok := warmStreamer.cache.Get(ChunkKey{ChannelID: 0, MsgID: 888, Index: 9}); !ok {
+		t.Fatalf("expected last chunk 9 to be cached after WarmBoundaryChunks")
+	}
+	// Second warm call must short-circuit cleanly without re-fetching from Telegram.
+	warmStreamer.WarmBoundaryChunks(context.Background(), meta)
+	warmBase.mu.Lock()
+	secondWarmCount := len(warmBase.requested)
+	warmBase.mu.Unlock()
+	if secondWarmCount != 2 {
+		t.Fatalf("expected cached second WarmBoundaryChunks to fetch 0 extra chunks, got %d", secondWarmCount)
+	}
+
+	// Verify 10-chunk (>= minStripeChunks) stream stripes across distinct bots accurately.
+	stripeBase := &mockChunkFetcher{fileSize: totalSize, failFileRefOn: -1, floodWaitOn: -1}
+	stripeFetcher := &multiBotMockFetcher{mockChunkFetcher: stripeBase}
+	stripeStreamer := NewStreamer(&config.Config{
+		StreamPrefetchChunks: 4,
+		StreamStripeBots:     3,
+		ChunkCacheMB:         16,
+	}, zap.NewNop(), stripeFetcher)
+
+	var out bytes.Buffer
+	written, err := stripeStreamer.StreamRange(context.Background(), &out, meta, 0, totalSize-1)
+	if err != nil {
+		t.Fatalf("multi-bot striped StreamRange failed: %v", err)
+	}
+	if written != totalSize || !bytes.Equal(out.Bytes(), expectedSlice(0, totalSize-1)) {
+		t.Fatalf("striped payload mismatch: written=%d want=%d", written, totalSize)
+	}
+
+	stripeBase.mu.Lock()
+	distinctWorkers := len(stripeFetcher.workerHits)
+	hitsCopy := make(map[string]int, len(stripeFetcher.workerHits))
+	for k, v := range stripeFetcher.workerHits {
+		hitsCopy[k] = v
+	}
+	stripeBase.mu.Unlock()
+	if distinctWorkers < 2 {
+		t.Fatalf("expected multi-bot striping across >=2 distinct workers, got hits=%v", hitsCopy)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,12 +44,35 @@ type RangeStreamer interface {
 	StreamRange(ctx context.Context, w http.ResponseWriter, meta *tginternal.FileMeta, start, end int64) (int64, error)
 }
 
+// BoundaryWarmer optionally pre-populates chunk 0 and tail container chunks into RAM asynchronously.
+type BoundaryWarmer interface {
+	WarmBoundaryChunks(ctx context.Context, meta *tginternal.FileMeta)
+}
+
+// TelemetryProvider optionally exposes rolling MTProto transfer metrics.
+type TelemetryProvider interface {
+	TransferTelemetry() stream.TransferTelemetry
+}
+
 type streamerAdapter struct {
 	s *stream.Streamer
 }
 
 func (a streamerAdapter) StreamRange(ctx context.Context, w http.ResponseWriter, meta *tginternal.FileMeta, start, end int64) (int64, error) {
 	return a.s.StreamRange(ctx, w, meta, start, end)
+}
+
+func (a streamerAdapter) WarmBoundaryChunks(ctx context.Context, meta *tginternal.FileMeta) {
+	if a.s != nil {
+		a.s.WarmBoundaryChunks(ctx, meta)
+	}
+}
+
+func (a streamerAdapter) TransferTelemetry() stream.TransferTelemetry {
+	if a.s != nil {
+		return a.s.TransferTelemetry()
+	}
+	return stream.TransferTelemetry{}
 }
 
 // Server serves health endpoints and high-speed RFC 9110 Range download/stream endpoints.
@@ -68,18 +92,21 @@ type Server struct {
 	catalog   CatalogProvider
 	appDB     AppUserDatabase
 	loginLim  *loginLimiter
-	botUserFn func() string
-	apkPubFn  AppAPKPublisher
-	adminMux  *http.ServeMux
-	ssoMu     sync.Mutex
-	ssoUsed   map[string]time.Time
+	botUserFn  func() string
+	apkPubFn   AppAPKPublisher
+	hbNotifyFn func()
+	adminMux   *http.ServeMux
+	ssoMu      sync.Mutex
+	ssoUsed    map[string]time.Time
 
 	httpServer *http.Server
 	startedAt  time.Time
 
-	activeStreams atomic.Int64
-	bytesServed   atomic.Int64
-	totalRequests atomic.Int64
+	activeStreams   atomic.Int64
+	activeInline    atomic.Int64
+	activeDownloads atomic.Int64
+	bytesServed     atomic.Int64
+	totalRequests   atomic.Int64
 
 	ipMu      sync.Mutex
 	ipStreams map[string]int
@@ -137,6 +164,7 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /app/AuroraPlay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
+	mux.HandleFunc("POST /internal/cluster/heartbeat", s.handleClusterHeartbeat)
 
 	// Relocated & dynamically prefix-dispatched Admin Panel (legacy /admin returns 404).
 	adminMux := http.NewServeMux()
@@ -436,16 +464,49 @@ func formatIntWithCommas(n int64) string {
 	return string(out)
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	buildInfo := version.Current()
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Aurora-Version", buildInfo.Label)
-	ready := s.isReady()
-	if !ready {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	} else {
-		w.WriteHeader(http.StatusOK)
+// AttachHeartbeatNotifier registers a callback notified when active stream counts shift.
+func (s *Server) AttachHeartbeatNotifier(fn func()) {
+	s.hbNotifyFn = fn
+}
+
+func (s *Server) notifyHeartbeat() {
+	if s.hbNotifyFn != nil {
+		s.hbNotifyFn()
 	}
+}
+
+func (s *Server) collectTransferTelemetry() stream.TransferTelemetry {
+	if tp, ok := s.streamer.(TelemetryProvider); ok {
+		return tp.TransferTelemetry()
+	}
+	if tp, ok := s.cacheCtrl.(TelemetryProvider); ok {
+		return tp.TransferTelemetry()
+	}
+	return stream.TransferTelemetry{}
+}
+
+func (s *Server) collectBotHealthSummary() (total, ready, cooldown int) {
+	if s.adminPool == nil {
+		return 0, 0, 0
+	}
+	if summary, ok := s.adminPool.(interface{ BotHealthSummary() (int, int, int) }); ok {
+		return summary.BotHealthSummary()
+	}
+	snaps := s.adminPool.Snapshots()
+	total = len(snaps)
+	for _, snap := range snaps {
+		if snap.Healthy {
+			ready++
+		} else {
+			cooldown++
+		}
+	}
+	return total, ready, cooldown
+}
+
+// BuildHeartbeatPayload builds the rich node telemetry snapshot used by both /healthz and push heartbeats.
+func (s *Server) BuildHeartbeatPayload() state.HeartbeatPayload {
+	buildInfo := version.Current()
 	mode := "full"
 	if s.cfg.IsWorkerMode() {
 		mode = "worker"
@@ -454,26 +515,101 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.IsStreamAppOnly() {
 		nodeRole = state.NodeTierStreamApp
 	}
-	botWorkers := 0
-	if s.adminPool != nil {
-		for _, snap := range s.adminPool.Snapshots() {
-			if snap.Healthy {
-				botWorkers++
-			}
-		}
+	botTotal, botReady, botCooldown := s.collectBotHealthSummary()
+	rssMB, memLimitMB := state.ReadProcessMemoryMB()
+	tt := s.collectTransferTelemetry()
+	maxInflight := int64(botReady * 4)
+	if maxInflight <= 0 && botTotal > 0 {
+		maxInflight = int64(botTotal * 4)
+	}
+	return state.HeartbeatPayload{
+		URL:                  strings.TrimRight(s.cfg.GetBaseURL(), "/"),
+		Ready:                s.isReady(),
+		Mode:                 mode,
+		NodeRole:             nodeRole,
+		Version:              buildInfo.Version,
+		Commit:               buildInfo.Commit,
+		VersionLabel:         buildInfo.Label,
+		BuildTime:            buildInfo.BuildTime,
+		BotWorkers:           botReady,
+		BotTotal:             botTotal,
+		BotReady:             botReady,
+		BotCooldown:          botCooldown,
+		ActiveStreams:        s.activeStreams.Load(),
+		ActiveInline:         s.activeInline.Load(),
+		ActiveDownloads:      s.activeDownloads.Load(),
+		MaxConcurrentStreams: s.cfg.GetMaxConcurrentStreams(),
+		InflightChunks:       tt.InflightChunks,
+		MaxInflight:          maxInflight,
+		EWMAChunkBPS:         tt.EWMAChunkBPS,
+		EWMATTFBMS:           tt.EWMATTFBMS,
+		FloodWaits1m:         tt.FloodWaits1m,
+		ErrorRate1m:          tt.ErrorRate1m,
+		RSSMB:                rssMB,
+		MemLimitMB:           memLimitMB,
+	}
+}
+
+func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.IsWorkerMode() {
+		http.NotFound(w, r)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid heartbeat body"})
+		return
+	}
+	tsStr := strings.TrimSpace(r.Header.Get("X-Aurora-TS"))
+	ts, tsErr := strconv.ParseInt(tsStr, 10, 64)
+	sig := strings.TrimSpace(r.Header.Get("X-Aurora-Sig"))
+	if tsErr != nil || !s.signer.VerifyClusterPayload(ts, body, sig, 60*time.Second) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid cluster signature"})
+		return
+	}
+	var hb state.HeartbeatPayload
+	if err := json.Unmarshal(body, &hb); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "malformed heartbeat json"})
+		return
+	}
+	accepted := s.nodes != nil && s.nodes.ApplyHeartbeat(hb)
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	hb := s.BuildHeartbeatPayload()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Aurora-Version", hb.VersionLabel)
+	if !hb.Ready {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	} else {
+		w.WriteHeader(http.StatusOK)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":                 map[bool]string{true: "ok", false: "starting"}[ready],
-		"ready":                  ready,
-		"mode":                   mode,
-		"node_role":              nodeRole,
-		"version":                buildInfo.Version,
-		"commit":                 buildInfo.Commit,
-		"version_label":          buildInfo.Label,
-		"build_time":             buildInfo.BuildTime,
-		"bot_workers":            botWorkers,
-		"active_streams":         s.activeStreams.Load(),
-		"max_concurrent_streams": s.cfg.GetMaxConcurrentStreams(),
+		"status":                 map[bool]string{true: "ok", false: "starting"}[hb.Ready],
+		"ready":                  hb.Ready,
+		"mode":                   hb.Mode,
+		"node_role":              hb.NodeRole,
+		"version":                hb.Version,
+		"commit":                 hb.Commit,
+		"version_label":          hb.VersionLabel,
+		"build_time":             hb.BuildTime,
+		"bot_workers":            hb.BotWorkers,
+		"bot_total":              hb.BotTotal,
+		"bot_ready":              hb.BotReady,
+		"bot_cooldown":           hb.BotCooldown,
+		"active_streams":         hb.ActiveStreams,
+		"active_inline":          hb.ActiveInline,
+		"active_downloads":       hb.ActiveDownloads,
+		"max_concurrent_streams": hb.MaxConcurrentStreams,
+		"inflight_chunks":        hb.InflightChunks,
+		"max_inflight":           hb.MaxInflight,
+		"ewma_chunk_bps":         hb.EWMAChunkBPS,
+		"ewma_ttfb_ms":           hb.EWMATTFBMS,
+		"flood_waits_1m":         hb.FloodWaits1m,
+		"error_rate_1m":          hb.ErrorRate1m,
+		"rss_mb":                 hb.RSSMB,
+		"mem_limit_mb":           hb.MemLimitMB,
 		"uptime_sec":             int64(time.Since(s.startedAt).Seconds()),
 	})
 }
@@ -532,7 +668,8 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		s.totalRequests.Add(1)
 
 		token := r.PathValue("token")
-		if _, _, vErr := s.signer.VerifyWithChannel(token); vErr != nil {
+		_, msgID, vErr := s.signer.VerifyWithChannel(token)
+		if vErr != nil {
 			if errors.Is(vErr, tgcrypto.ErrExpiredToken) {
 				writeNoStoreError(w, "Download link has expired.", http.StatusGone)
 				return
@@ -557,6 +694,10 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 				if len(combined) > 0 {
 					w.Header().Set("X-Aurora-Mirrors", strings.Join(combined, ","))
 				}
+			} else if disposition == "inline" {
+				if mirrors := s.nodes.HealthyWatchMirrors(); len(mirrors) > 0 {
+					w.Header().Set("X-Aurora-Mirrors", strings.Join(mirrors, ","))
+				}
 			} else if mirrors := s.nodes.HealthyDownloadMirrors(); len(mirrors) > 0 {
 				w.Header().Set("X-Aurora-Mirrors", strings.Join(mirrors, ","))
 			}
@@ -565,7 +706,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		// Fast pre-redirect check: avoid burning primary bot Telegram RPC quota before 307 offload,
 		// while keeping small inline container/seek probes (<= 512 KiB) local for ~0.3s startup.
 		if s.shouldPreRedirect(r, disposition) {
-			if s.maybeRedirectWorkerDirect(w, r, true, disposition == "attachment", isAppStream) {
+			if s.maybeRedirectWorkerWithClass(w, r, msgID, true, disposition == "attachment", disposition, isAppStream) {
 				return
 			}
 		}
@@ -579,7 +720,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			return
 		}
 
-		if !s.isFastInlineProbe(disposition, r.Header.Get("Range")) && s.maybeRedirectWorker(w, r, meta, true, isAppStream) {
+		if !s.isFastInlineProbe(disposition, r.Header.Get("Range")) && s.maybeRedirectWorkerWithClass(w, r, meta.MsgID, true, true, disposition, isAppStream) {
 			return
 		}
 
@@ -635,7 +776,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		}
 
 		clientIP := extractClientIP(r)
-		releaseSlot, ok := s.acquireStreamSlot(clientIP)
+		releaseSlot, ok := s.acquireStreamSlot(clientIP, disposition)
 		if !ok {
 			h.Set("Retry-After", "5")
 			http.Error(w, "Too many concurrent streams. Reduce connection threads or retry shortly.", http.StatusTooManyRequests)
@@ -671,25 +812,37 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 	}
 }
 
-func (s *Server) acquireStreamSlot(clientIP string) (func(), bool) {
+func (s *Server) acquireStreamSlot(clientIP, disposition string) (func(), bool) {
 	maxConcurrent := s.cfg.GetMaxConcurrentStreams()
 	maxPerIP := s.cfg.GetMaxStreamsPerIP()
 
 	s.ipMu.Lock()
-	defer s.ipMu.Unlock()
-
 	if int(s.activeStreams.Load()) >= maxConcurrent {
+		s.ipMu.Unlock()
 		return nil, false
 	}
 	if s.ipStreams[clientIP] >= maxPerIP {
+		s.ipMu.Unlock()
 		return nil, false
 	}
 
 	s.activeStreams.Add(1)
+	if disposition == "inline" {
+		s.activeInline.Add(1)
+	} else {
+		s.activeDownloads.Add(1)
+	}
 	s.ipStreams[clientIP]++
+	s.ipMu.Unlock()
+	s.notifyHeartbeat()
 
 	return func() {
 		s.activeStreams.Add(-1)
+		if disposition == "inline" {
+			s.activeInline.Add(-1)
+		} else {
+			s.activeDownloads.Add(-1)
+		}
 		s.ipMu.Lock()
 		if cur := s.ipStreams[clientIP]; cur <= 1 {
 			delete(s.ipStreams, clientIP)
@@ -697,6 +850,7 @@ func (s *Server) acquireStreamSlot(clientIP string) (func(), bool) {
 			s.ipStreams[clientIP] = cur - 1
 		}
 		s.ipMu.Unlock()
+		s.notifyHeartbeat()
 	}, true
 }
 
@@ -757,7 +911,33 @@ func (s *Server) shouldPreRedirect(r *http.Request, disposition string) bool {
 	return true
 }
 
+func isOpenEndedRange(rangeHdr string) bool {
+	trimmed := strings.TrimSpace(rangeHdr)
+	if trimmed == "" {
+		return true
+	}
+	if !strings.HasPrefix(trimmed, "bytes=") {
+		return false
+	}
+	spec := strings.TrimPrefix(trimmed, "bytes=")
+	dash := strings.IndexByte(spec, '-')
+	if dash < 0 {
+		return false
+	}
+	return strings.TrimSpace(spec[dash+1:]) == ""
+}
+
 func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Request, allowSplit, strictNoWorkers503, isAppStream bool) bool {
+	return s.maybeRedirectWorkerWithClass(w, r, 0, allowSplit, strictNoWorkers503, "attachment", isAppStream)
+}
+
+func (s *Server) maybeRedirectWorkerWithClass(w http.ResponseWriter, r *http.Request, msgID int, allowSplit, strictNoWorkers503 bool, disposition string, isAppStream bool) bool {
+	if s.cfg.IsWorkerMode() || s.nodes == nil {
+		return false
+	}
+	if r.URL.Query().Get("local") == "1" || isPreviewCrawler(r.UserAgent()) {
+		return false
+	}
 	mode := s.cfg.GetWorkerRoutingMode()
 	includeSelf := s.cfg.GetWorkerIncludeSelf()
 	if mode == "split" && (!allowSplit || r.Method != http.MethodGet || (includeSelf && strings.TrimSpace(r.Header.Get("Range")) == "")) {
@@ -767,8 +947,15 @@ func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Reques
 	var ok bool
 	if isAppStream {
 		target, ok = s.nodes.PickAppStreamTarget(mode, includeSelf, s.activeStreams.Load(), s.cfg.GetStreamOverflowPct())
+	} else if disposition == "inline" {
+		if msgID > 0 && isOpenEndedRange(r.Header.Get("Range")) {
+			affinityKey := extractClientIP(r) + "|" + strconv.Itoa(msgID)
+			target, ok = s.nodes.PickAffinityTarget(mode, state.TrafficClassWatch, affinityKey, includeSelf, s.activeStreams.Load())
+		} else {
+			target, ok = s.nodes.PickTier2TargetForClass(mode, state.TrafficClassWatch, includeSelf, s.activeStreams.Load())
+		}
 	} else {
-		target, ok = s.nodes.PickDownloadTarget(mode, includeSelf, s.activeStreams.Load())
+		target, ok = s.nodes.PickTier2TargetForClass(mode, state.TrafficClassDownload, includeSelf, s.activeStreams.Load())
 	}
 	if !ok {
 		hasRemote := len(s.cfg.GetWorkerNodes()) > 0 || (isAppStream && len(s.cfg.GetStreamWorkerNodes()) > 0)
@@ -780,6 +967,7 @@ func (s *Server) maybeRedirectWorkerDirect(w http.ResponseWriter, r *http.Reques
 		}
 		return false
 	}
+	s.nodes.RecordDispatch(target)
 	dest := strings.TrimRight(target, "/") + r.URL.EscapedPath()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-TgDirl-Routed", target)
@@ -794,7 +982,7 @@ func (s *Server) maybeRedirectWorker(w http.ResponseWriter, r *http.Request, met
 	if r.URL.Query().Get("local") == "1" || isPreviewCrawler(r.UserAgent()) {
 		return false
 	}
-	return s.maybeRedirectWorkerDirect(w, r, allowSplit, true, isAppStream)
+	return s.maybeRedirectWorkerWithClass(w, r, meta.MsgID, allowSplit, true, "attachment", isAppStream)
 }
 
 func isAuroraPlayRequest(r *http.Request) bool {

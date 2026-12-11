@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>__FILENAME__ — __BRAND__</title>
+  <title>__FILENAME__ — __BRAND__</title>__PRECONNECT_LINK__
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3ClinearGradient id='aT' x1='18' y1='22' x2='88' y2='56' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2338BDF8'/%3E%3Cstop offset='52%25' stop-color='%2334D399'/%3E%3Cstop offset='100%25' stop-color='%23F6DF8A'/%3E%3C/linearGradient%3E%3ClinearGradient id='aM' x1='30' y1='30' x2='86' y2='62' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFF7D6'/%3E%3Cstop offset='55%25' stop-color='%23E6C35A'/%3E%3Cstop offset='100%25' stop-color='%23D4AF37'/%3E%3C/linearGradient%3E%3ClinearGradient id='aL' x1='24' y1='62' x2='84' y2='86' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%23825D0D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='%23050609'/%3E%3Cpath d='M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z' fill='url(%23aT)'/%3E%3Cpath d='M34 31L84 54L34 77C39 63 39 45 34 31Z' fill='url(%23aM)'/%3E%3Cpath d='M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z' fill='url(%23aL)'/%3E%3Cpath d='M39 42L67 54L39 66Z' fill='%230A0B10'/%3E%3C/svg%3E">
   <meta name="description" content="__SIZE__ • __MIME__ • High-speed streaming & download">
   <meta property="og:title" content="__FILENAME__">
@@ -816,6 +816,8 @@
       }
 
       const streamURL = __JS_STREAM_URL__;
+      const streamMirrors = __JS_STREAM_MIRRORS__;
+      const primaryStreamURL = (Array.isArray(streamMirrors) && streamMirrors.length > 0) ? streamMirrors[0] : streamURL;
       const downloadURL = __JS_DOWNLOAD_URL__;
       const fileName = __JS_FILENAME__;
       const isMKV = /\.(mkv|avi|ts|flv)$/i.test(fileName);
@@ -878,7 +880,12 @@
       const m3uBtn = document.getElementById('m3uBtn');
       if (m3uBtn) {
         m3uBtn.addEventListener('click', () => {
-          const content = `#EXTM3U\n#EXTINF:-1,${fileName}\n${streamURL}\n`;
+          const mirrors = (Array.isArray(streamMirrors) && streamMirrors.length > 0) ? streamMirrors : [streamURL];
+          let content = '#EXTM3U\n';
+          mirrors.forEach((mUrl, idx) => {
+            const label = idx === 0 ? fileName : `${fileName} (Mirror ${idx + 1})`;
+            content += `#EXTINF:-1,${label}\n${mUrl}\n`;
+          });
           const blob = new Blob([content], { type: 'audio/x-mpegurl' });
           const a = document.createElement('a');
           a.href = URL.createObjectURL(blob);
@@ -891,34 +898,35 @@
       document.querySelectorAll('[data-player]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const type = btn.getAttribute('data-player');
+          const launchURL = primaryStreamURL;
           const encTitle = encodeURIComponent(fileName);
-          const cleanHostPath = streamURL.replace(/^https?:\/\//, '');
-          const scheme = streamURL.startsWith('https://') ? 'https' : 'http';
+          const cleanHostPath = launchURL.replace(/^https?:\/\//, '');
+          const scheme = launchURL.startsWith('https://') ? 'https' : 'http';
           let target = '';
           switch (type) {
             case 'vlc-android':
               target = `intent://${cleanHostPath}#Intent;package=org.videolan.vlc;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
               break;
             case 'vlc':
-              target = `vlc://${streamURL}`;
+              target = `vlc://${launchURL}`;
               break;
             case 'mx':
-              target = `intent:${streamURL}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encTitle};end`;
+              target = `intent:${launchURL}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encTitle};end`;
               break;
             case 'mxpro':
-              target = `intent:${streamURL}#Intent;package=com.mxtech.videoplayer.pro;S.title=${encTitle};end`;
+              target = `intent:${launchURL}#Intent;package=com.mxtech.videoplayer.pro;S.title=${encTitle};end`;
               break;
             case 'nplayer':
-              target = `nplayer-${streamURL}`;
+              target = `nplayer-${launchURL}`;
               break;
             case 'splayer':
-              target = `intent:${streamURL}#Intent;action=com.young.simple.player.playback_online;package=com.young.simple.player;end`;
+              target = `intent:${launchURL}#Intent;action=com.young.simple.player.playback_online;package=com.young.simple.player;end`;
               break;
             case 'km':
-              target = `intent:${streamURL}#Intent;package=com.kmplayer;S.title=${encTitle};end`;
+              target = `intent:${launchURL}#Intent;package=com.kmplayer;S.title=${encTitle};end`;
               break;
             case 'potplayer':
-              target = `potplayer://${streamURL}`;
+              target = `potplayer://${launchURL}`;
               break;
           }
           if (target) {
@@ -932,11 +940,70 @@
         const mediaEl = document.getElementById('player');
         if (!mediaEl) return;
 
-        mediaEl.addEventListener('error', showCodecTip);
         const srcEl = document.getElementById('playerSource');
+        const mirrors = (Array.isArray(streamMirrors) && streamMirrors.length > 0) ? streamMirrors : [streamURL];
+        let mirrorIdx = 0;
+        let lastTime = 0;
+        let lastProgressAt = Date.now();
+        let waitingSince = 0;
+
+        const markProgress = () => {
+          lastProgressAt = Date.now();
+          waitingSince = 0;
+          lastTime = mediaEl.currentTime || lastTime;
+        };
+
+        const switchToNextMirror = (reason) => {
+          if (!srcEl || mirrorIdx + 1 >= mirrors.length) {
+            return false;
+          }
+          mirrorIdx += 1;
+          const resumeAt = mediaEl.currentTime || lastTime || 0;
+          const shouldResume = !mediaEl.paused && !mediaEl.ended;
+          waitingSince = 0;
+          lastProgressAt = Date.now();
+          srcEl.src = mirrors[mirrorIdx];
+          mediaEl.load();
+          mediaEl.addEventListener('loadedmetadata', () => {
+            if (resumeAt > 0.5 && isFinite(resumeAt)) {
+              try { mediaEl.currentTime = resumeAt; } catch (_) {}
+            }
+            if (shouldResume) {
+              const p = mediaEl.play();
+              if (p && p.catch) p.catch(() => {});
+            }
+          }, { once: true });
+          showToast(reason === 'error' ? `Mirror failed — switching to node ${mirrorIdx + 1}` : `Buffering — switching to faster node ${mirrorIdx + 1}`);
+          return true;
+        };
+
+        const onMediaErr = () => {
+          if (!switchToNextMirror('error')) {
+            showCodecTip();
+          }
+        };
+        mediaEl.addEventListener('error', onMediaErr);
         if (srcEl) {
-          srcEl.addEventListener('error', showCodecTip);
+          srcEl.addEventListener('error', onMediaErr);
         }
+        mediaEl.addEventListener('playing', markProgress);
+        mediaEl.addEventListener('timeupdate', markProgress);
+        mediaEl.addEventListener('canplay', markProgress);
+        mediaEl.addEventListener('progress', () => {
+          waitingSince = 0;
+          lastProgressAt = Date.now();
+        });
+        mediaEl.addEventListener('waiting', () => {
+          if (!waitingSince) waitingSince = Date.now();
+        });
+
+        const stallWatch = setInterval(() => {
+          if (mediaEl.paused || mediaEl.ended || mirrorIdx + 1 >= mirrors.length) return;
+          if (waitingSince && (Date.now() - waitingSince) >= 4200 && (Date.now() - lastProgressAt) >= 4000) {
+            switchToNextMirror('stall');
+          }
+        }, 1000);
+        window.addEventListener('beforeunload', () => clearInterval(stallWatch));
 
         const audioCard = document.getElementById('audioCard');
         if (audioCard) {

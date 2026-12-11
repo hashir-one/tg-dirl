@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -545,6 +546,172 @@ func TestStreamAppOnlyEnforcementAndTieredIsolation(t *testing.T) {
 	_ = appBulkResp.Body.Close()
 	if appBulkResp.Header.Get("Location") != node3TS.URL+"/stream/"+tok+"/aurora_feature.mkv" {
 		t.Fatalf("expected AuroraPlay bulk stream on Tier-1 Node 3, got %q", appBulkResp.Header.Get("Location"))
+	}
+}
+
+func TestClusterHeartbeatEndpointAndVLCAffinityRouting(t *testing.T) {
+	signer := tgcrypto.NewSigner([]byte("cluster-hb-affinity-secret"))
+	dummyHealth := func() *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/healthz" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_workers":5,"active_streams":0,"max_concurrent_streams":24}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+	}
+	node3TS := dummyHealth()
+	defer node3TS.Close()
+	t2aTS := dummyHealth()
+	defer t2aTS.Close()
+	t2bTS := dummyHealth()
+	defer t2bTS.Close()
+
+	cfg := &config.Config{
+		Port:                 "0",
+		BaseURL:              "https://main.example",
+		MaxConcurrentStreams: 32,
+		MaxStreamsPerIP:      16,
+		StreamWorkerNodes:    []string{node3TS.URL},
+		WorkerNodes:          []string{t2aTS.URL, t2bTS.URL},
+		WorkerRoutingMode:    "split",
+		WorkerIncludeSelf:    false,
+	}
+	nodes := state.NewTieredNodePool(cfg.GetBaseURL, cfg.StreamWorkerNodes, cfg.WorkerNodes)
+	nodes.ProbeAll(context.Background())
+
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	srv.AttachAdmin(nil, &fakeAdminPool{}, nil, nodes)
+
+	mainTS := httptest.NewServer(srv.Handler())
+	defer mainTS.Close()
+
+	// 1. /healthz exposes extended telemetry fields cleanly.
+	hzResp, err := mainTS.Client().Get(mainTS.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hzBody map[string]any
+	_ = json.NewDecoder(hzResp.Body).Decode(&hzBody)
+	_ = hzResp.Body.Close()
+	for _, k := range []string{"bot_total", "bot_ready", "active_inline", "active_downloads", "rss_mb", "mem_limit_mb"} {
+		if _, exists := hzBody[k]; !exists {
+			t.Fatalf("expected extended telemetry key %q on /healthz, got %+v", k, hzBody)
+		}
+	}
+
+	postHB := func(hb state.HeartbeatPayload, badSig bool) (*http.Response, map[string]any) {
+		raw, _ := json.Marshal(hb)
+		ts := time.Now().Unix()
+		sig := signer.SignClusterPayload(ts, raw)
+		if badSig {
+			sig = "deadbeef"
+		}
+		req, _ := http.NewRequest(http.MethodPost, mainTS.URL+"/internal/cluster/heartbeat", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Aurora-TS", strconv.FormatInt(ts, 10))
+		req.Header.Set("X-Aurora-Sig", sig)
+		res, rErr := mainTS.Client().Do(req)
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		_ = res.Body.Close()
+		return res, out
+	}
+
+	// 2. Reject invalid HMAC signature (403) and unregistered node (accepted=false).
+	badRes, _ := postHB(state.HeartbeatPayload{URL: t2aTS.URL, Ready: true}, true)
+	if badRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on bad HMAC signature heartbeat, got %d", badRes.StatusCode)
+	}
+	unregRes, unregOut := postHB(state.HeartbeatPayload{URL: "https://unregistered.example", Ready: true}, false)
+	if unregRes.StatusCode != http.StatusOK || unregOut["accepted"] != false {
+		t.Fatalf("expected accepted=false for unregistered URL, got status=%d body=%+v", unregRes.StatusCode, unregOut)
+	}
+
+	// 3. Push valid heartbeats for Tier-2a & Tier-2b -> both transition to sync_source="push".
+	for _, u := range []string{t2aTS.URL, t2bTS.URL} {
+		okRes, okOut := postHB(state.HeartbeatPayload{
+			URL:                  u,
+			Ready:                true,
+			Mode:                 "worker",
+			BotTotal:             5,
+			BotReady:             5,
+			EWMAChunkBPS:         30_000_000,
+			EWMATTFBMS:           100,
+			MaxConcurrentStreams: 24,
+			RSSMB:                150,
+			MemLimitMB:           512,
+		}, false)
+		if okRes.StatusCode != http.StatusOK || okOut["accepted"] != true {
+			t.Fatalf("expected accepted=true for %s, got status=%d out=%+v", u, okRes.StatusCode, okOut)
+		}
+	}
+
+	// 4. Open-ended VLC requests (bytes=0- and seek bytes=1048576-) share affinity on same Tier-2 node and stay off Node 3.
+	noRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	tok, _ := signer.Sign(515, 0)
+	req1, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/stream/"+tok+"/vlc_film.mkv", nil)
+	req1.Header.Set("User-Agent", "VLC/3.0.20 LibVLC/3.0.20")
+	req1.Header.Set("Range", "bytes=0-")
+	r1, err := noRedir.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r1.Body.Close()
+	loc1 := r1.Header.Get("Location")
+	if r1.StatusCode != http.StatusTemporaryRedirect || strings.HasPrefix(loc1, node3TS.URL) {
+		t.Fatalf("expected Tier-2 redirect off Node 3, got status=%d loc=%q", r1.StatusCode, loc1)
+	}
+
+	req2, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/stream/"+tok+"/vlc_film.mkv", nil)
+	req2.Header.Set("User-Agent", "VLC/3.0.20 LibVLC/3.0.20")
+	req2.Header.Set("Range", "bytes=1048576-")
+	r2, err := noRedir.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r2.Body.Close()
+	loc2 := r2.Header.Get("Location")
+	if loc2 != loc1 {
+		t.Fatalf("expected VLC seek open-ended range affinity to keep %q, got %q", loc1, loc2)
+	}
+
+	// 5. Push saturation update on winning Tier-2 node -> next VLC seek fails over to peer Tier-2 node.
+	saturatedURL := t2aTS.URL
+	peerPrefix := t2bTS.URL
+	if strings.HasPrefix(loc1, t2bTS.URL) {
+		saturatedURL = t2bTS.URL
+		peerPrefix = t2aTS.URL
+	}
+	postHB(state.HeartbeatPayload{
+		URL:                  saturatedURL,
+		Ready:                true,
+		Mode:                 "worker",
+		BotTotal:             5,
+		BotReady:             5,
+		ActiveStreams:        23,
+		MaxConcurrentStreams: 24,
+		RSSMB:                460,
+		MemLimitMB:           512,
+	}, false)
+
+	req3, _ := http.NewRequest(http.MethodGet, mainTS.URL+"/stream/"+tok+"/vlc_film.mkv", nil)
+	req3.Header.Set("User-Agent", "VLC/3.0.20 LibVLC/3.0.20")
+	req3.Header.Set("Range", "bytes=2097152-")
+	r3, err := noRedir.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r3.Body.Close()
+	loc3 := r3.Header.Get("Location")
+	if !strings.HasPrefix(loc3, peerPrefix) {
+		t.Fatalf("expected saturated %q to break affinity to peer %q, got %q", saturatedURL, peerPrefix, loc3)
 	}
 }
 

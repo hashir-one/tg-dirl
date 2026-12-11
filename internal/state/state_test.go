@@ -370,3 +370,138 @@ func TestTieredNodePoolPriorityIsolationAndOverflow(t *testing.T) {
 	}
 }
 
+func TestClusterHeartbeatTelemetryScoringAndAffinity(t *testing.T) {
+	node3 := "https://node3.example"
+	tier2a := "https://tier2a.example"
+	tier2b := "https://tier2b.example"
+
+	np := NewTieredNodePool(func() string { return "https://main.example" }, []string{node3}, []string{tier2a, tier2b})
+
+	// Reject unknown nodes cleanly.
+	if np.ApplyHeartbeat(HeartbeatPayload{URL: "https://rogue.example", Ready: true}) {
+		t.Fatalf("expected unregistered heartbeat URL to be rejected")
+	}
+
+	// Push heartbeats for all configured nodes.
+	if !np.ApplyHeartbeat(HeartbeatPayload{
+		URL:                  node3,
+		Ready:                true,
+		Mode:                 "worker",
+		NodeRole:             "stream-app",
+		BotTotal:             10,
+		BotReady:             10,
+		MaxConcurrentStreams: 48,
+	}) {
+		t.Fatalf("expected node3 heartbeat accepted")
+	}
+	if !np.ApplyHeartbeat(HeartbeatPayload{
+		URL:                  tier2a,
+		Ready:                true,
+		Mode:                 "worker",
+		BotTotal:             5,
+		BotReady:             5,
+		ActiveDownloads:      0,
+		EWMAChunkBPS:         40_000_000,
+		EWMATTFBMS:           90,
+		MaxConcurrentStreams: 24,
+		RSSMB:                180,
+		MemLimitMB:           512,
+	}) {
+		t.Fatalf("expected tier2a heartbeat accepted")
+	}
+	if !np.ApplyHeartbeat(HeartbeatPayload{
+		URL:                  tier2b,
+		Ready:                true,
+		Mode:                 "worker",
+		BotTotal:             5,
+		BotReady:             5,
+		ActiveDownloads:      10,
+		EWMAChunkBPS:         10_000_000,
+		EWMATTFBMS:           220,
+		MaxConcurrentStreams: 24,
+		RSSMB:                180,
+		MemLimitMB:           512,
+	}) {
+		t.Fatalf("expected tier2b heartbeat accepted")
+	}
+
+	// Watch mirrors must strictly exclude node3 and rank tier2a ahead of download-busy tier2b.
+	watchMirrors := np.HealthyWatchMirrors()
+	if len(watchMirrors) != 2 || watchMirrors[0] != tier2a || watchMirrors[1] != tier2b {
+		t.Fatalf("unexpected HealthyWatchMirrors order: %v", watchMirrors)
+	}
+
+	// Verify bot_ready == 0 drops score to 0.
+	zeroBotScore := ComputeNodeScore(RemoteNodeStatus{
+		Healthy: true, Ready: true, BotTotal: 5, BotReady: 0, BotCooldown: 5, MaxConcurrentStreams: 24,
+	}, 0, TrafficClassWatch)
+	if zeroBotScore != 0 {
+		t.Fatalf("expected 0 score when all bots are in cooldown, got %v", zeroBotScore)
+	}
+
+	// Rendezvous affinity must pick consistently and stay off node3.
+	firstPick, ok := np.PickAffinityTarget("split", TrafficClassWatch, "1.2.3.4|555", false, 0)
+	if !ok || firstPick == node3 {
+		t.Fatalf("unexpected first affinity pick: %q ok=%v", firstPick, ok)
+	}
+	for i := 0; i < 5; i++ {
+		again, okAgain := np.PickAffinityTarget("split", TrafficClassWatch, "1.2.3.4|555", false, 0)
+		if !okAgain || again != firstPick {
+			t.Fatalf("expected consistent affinity pick %q, got %q (ok=%v)", firstPick, again, okAgain)
+		}
+	}
+
+	// Saturate firstPick (>= 80% streams) and equalize tier2a/tier2b downloads -> affinity breaks cleanly to alternate Tier-2 node.
+	alt := tier2b
+	if firstPick == tier2b {
+		alt = tier2a
+	}
+	np.ApplyHeartbeat(HeartbeatPayload{
+		URL:                  firstPick,
+		Ready:                true,
+		Mode:                 "worker",
+		BotTotal:             5,
+		BotReady:             5,
+		ActiveStreams:        22,
+		MaxConcurrentStreams: 24,
+		RSSMB:                200,
+		MemLimitMB:           512,
+	})
+	np.ApplyHeartbeat(HeartbeatPayload{
+		URL:                  alt,
+		Ready:                true,
+		Mode:                 "worker",
+		BotTotal:             5,
+		BotReady:             5,
+		ActiveStreams:        1,
+		MaxConcurrentStreams: 24,
+		RSSMB:                180,
+		MemLimitMB:           512,
+	})
+	failoverPick, okFail := np.PickAffinityTarget("split", TrafficClassWatch, "1.2.3.4|555", false, 0)
+	if !okFail || failoverPick != alt {
+		t.Fatalf("expected saturated %q to break affinity to %q, got %q ok=%v", firstPick, alt, failoverPick, okFail)
+	}
+
+	// Equalize both Tier-2 nodes and verify RecordDispatch prevents burst herding.
+	for _, u := range []string{tier2a, tier2b} {
+		np.ApplyHeartbeat(HeartbeatPayload{
+			URL:                  u,
+			Ready:                true,
+			Mode:                 "worker",
+			BotTotal:             5,
+			BotReady:             5,
+			ActiveStreams:        0,
+			MaxConcurrentStreams: 24,
+			RSSMB:                150,
+			MemLimitMB:           512,
+		})
+	}
+	d1, _ := np.PickDownloadTarget("redirect", false, 0)
+	np.RecordDispatch(d1)
+	d2, _ := np.PickDownloadTarget("redirect", false, 0)
+	if d2 == d1 {
+		t.Fatalf("expected RecordDispatch on %q to shift next equal-load redirect to peer, got %q again", d1, d2)
+	}
+}
+
